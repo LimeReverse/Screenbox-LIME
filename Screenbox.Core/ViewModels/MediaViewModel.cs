@@ -98,11 +98,6 @@ public sealed partial class MediaViewModel : ObservableRecipient, IMediaPlayback
         UpdateCaptions();
     }
 
-    public override string ToString()
-    {
-        return $"{Name}; {Caption}";
-    }
-
     [RelayCommand]
     private void PlayNext()
     {
