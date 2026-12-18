@@ -6,18 +6,20 @@
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
-  IgnorableNamespaces="uap uap3 uap5 mp desktop4">
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 uap5 mp desktop desktop4 rescap">
 
   <Identity
-    Name="LimeReverse.ScreenBoxLime"
+    Name="LimeReverse.LimeBox"
     Publisher="CN=Lime"
     Version="1.0.0.0" />
 
   <mp:PhoneIdentity PhoneProductId="13f69037-4fca-4b86-a6f5-a77c0969d41a" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
 
   <Properties>
-    <DisplayName>ScreenBoxLime Media Player</DisplayName>
+    <DisplayName>LimeBox Media Player</DisplayName>
     <PublisherDisplayName>Lime</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -36,12 +38,12 @@
       EntryPoint="Screenbox.App"
       desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements
-        DisplayName="ScreenBoxLime Media Player"
+        DisplayName="LimeBox Media Player"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png"
         Description="ms-resource:ManifestResources/AppDescription"
         BackgroundColor="transparent">
-        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square71x71Logo="Assets\SmallTile.png" Square310x310Logo="Assets\LargeTile.png" ShortName="ScreenBoxLime">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square71x71Logo="Assets\SmallTile.png" Square310x310Logo="Assets\LargeTile.png" ShortName="LimeBox">
           <uap:ShowNameOnTiles>
             <uap:ShowOn Tile="square150x150Logo" />
             <uap:ShowOn Tile="wide310x150Logo" />
@@ -51,6 +53,12 @@
         <uap:SplashScreen Image="Assets\SplashScreen.png" uap5:Optional="true" />
       </uap:VisualElements>
       <Extensions>
+        <desktop:Extension Category="windows.fullTrustProcess" Executable="LimePinHelper.exe">
+          <desktop:FullTrustProcess>
+            <desktop:ParameterGroup GroupId="Pin" Parameters="pin" />
+            <desktop:ParameterGroup GroupId="Unpin" Parameters="unpin" />
+          </desktop:FullTrustProcess>
+        </desktop:Extension>
         <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="3gpp">
             <uap:DisplayName>ms-resource:ManifestResources/FileDisplayName3GPP</uap:DisplayName>
@@ -565,5 +573,6 @@
     <Capability Name="privateNetworkClientServer" />
     <uap:Capability Name="picturesLibrary" />
     <uap:Capability Name="removableStorage" />
+    <rescap:Capability Name="runFullTrust" />
   </Capabilities>
 </Package>

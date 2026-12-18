@@ -27,6 +27,7 @@ public sealed partial class PlayerControlsViewModel : ObservableRecipient,
     IRecipient<TrackNavigationMessage>,
     IRecipient<PropertyChangedMessage<PlayerVisibilityState>>,
     IRecipient<PropertyChangedMessage<WindowViewMode>>,
+    IRecipient<PropertyChangedMessage<bool>>,
     IRecipient<QueueCanNavigateChangedMessage>
 {
     /// <summary>
@@ -45,6 +46,7 @@ public sealed partial class PlayerControlsViewModel : ObservableRecipient,
 
     [ObservableProperty] public partial bool IsPlaying { get; set; }
     [ObservableProperty] public partial bool IsFullscreen { get; set; }
+    [ObservableProperty] public partial bool IsPinned { get; set; }
     [ObservableProperty] public partial string? TitleName { get; set; } // TODO: Handle VLC title name
     [ObservableProperty] public partial bool IsAdvancedModeActive { get; set; }
     [ObservableProperty] public partial bool IsMinimal { get; set; }
@@ -90,6 +92,7 @@ public sealed partial class PlayerControlsViewModel : ObservableRecipient,
         _coordinator = coordinator;
         IsAdvancedModeActive = playerSettings.AdvancedMode;
         IsMinimal = true;
+        IsPinned = windowService.IsPinned;
         IsDisplayingRemainingTime = playerSettings.ShowRemainingTime;
         PlayerShowChapters = playerSettings.ShowChapters;
         PlayQueue = playQueue;
@@ -107,6 +110,7 @@ public sealed partial class PlayerControlsViewModel : ObservableRecipient,
         Messenger.Register<TrackNavigationMessage>(this);
         Messenger.Register<PropertyChangedMessage<PlayerVisibilityState>>(this);
         Messenger.Register<PropertyChangedMessage<WindowViewMode>>(this);
+        Messenger.Register<PropertyChangedMessage<bool>>(this);
         Messenger.Register<QueueCanNavigateChangedMessage>(this);
     }
 
@@ -315,6 +319,16 @@ public sealed partial class PlayerControlsViewModel : ObservableRecipient,
         }
     }
 
+    public void Receive(PropertyChangedMessage<bool> message)
+    {
+        if (message.Sender is not WindowContext || message.PropertyName != nameof(WindowContext.IsPinned))
+        {
+            return;
+        }
+
+        IsPinned = message.NewValue;
+    }
+
     public void Receive(QueueCanNavigateChangedMessage message)
     {
         NextCommand.NotifyCanExecuteChanged();
@@ -366,6 +380,12 @@ public sealed partial class PlayerControlsViewModel : ObservableRecipient,
 
         Messenger.Send(new ChangeAspectRatioMessage(_aspectRatio));
         Messenger.Send(new PlayerOsdUpdateMessage(PlaybackCommandKind.AspectRatio, value: aspect).ShowMessage());
+    }
+
+    [RelayCommand]
+    private async Task TogglePinAsync()
+    {
+        await _windowService.TrySetPinnedAsync(!IsPinned);
     }
 
     [RelayCommand]

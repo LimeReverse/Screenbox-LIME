@@ -2,7 +2,9 @@ using System;
 using System.Threading.Tasks;
 using Screenbox.Core.Contexts;
 using Screenbox.Core.Enums;
+using Windows.ApplicationModel;
 using Windows.Foundation;
+using Windows.Foundation.Metadata;
 using Windows.Graphics.Display;
 using Windows.UI.Core;
 using Windows.UI.ViewManagement;
@@ -14,6 +16,9 @@ namespace Screenbox.Core.Services;
 public sealed class WindowService : IWindowService
 {
     public WindowViewMode ViewMode => _windowContext.ViewMode;
+
+    /// <inheritdoc/>
+    public bool IsPinned => _windowContext.IsPinned;
 
     private readonly WindowContext _windowContext;
     private CoreCursor? _cursor;
@@ -81,6 +86,35 @@ public sealed class WindowService : IWindowService
         }
 
         return false;
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> TrySetPinnedAsync(bool pinned)
+    {
+        if (!ApiInformation.IsApiContractPresent("Windows.ApplicationModel.FullTrustAppContract", 1, 0))
+        {
+            return false;
+        }
+
+        if (pinned && _windowContext.ViewMode == WindowViewMode.FullScreen)
+        {
+            ExitFullScreen();
+        }
+        else if (pinned && _windowContext.ViewMode == WindowViewMode.Compact)
+        {
+            await TryExitCompactLayoutAsync();
+        }
+
+        try
+        {
+            await FullTrustProcessLauncher.LaunchFullTrustProcessForCurrentAppAsync(pinned ? "Pin" : "Unpin");
+            _windowContext.IsPinned = pinned;
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     public Size GetMaxWindowSize()

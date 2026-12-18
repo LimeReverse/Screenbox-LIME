@@ -39,6 +39,11 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
 
     public event EventHandler<EventArgs>? ClearViewRequested;
 
+    /// <summary>
+    /// Occurs when the active playback item changes and any viewport zoom/pan transform should be reset.
+    /// </summary>
+    public event EventHandler? ResetZoomRequested;
+
     public LibVLCSharp.Shared.MediaPlayer? VlcPlayer => (_playerContext.MediaPlayer as VlcMediaPlayer)?.VlcPlayer;
 
     private IMediaPlayer? MediaPlayer
@@ -474,7 +479,15 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
 
     private void OnPlaybackItemChanged(IMediaPlayer sender, ValueChangedEventArgs<IPlaybackItem?> args)
     {
-        if (args.NewValue == null) ClearViewRequested?.Invoke(this, EventArgs.Empty);
+        if (args.NewValue is null)
+        {
+            ClearViewRequested?.Invoke(this, EventArgs.Empty);
+        }
+
+        if (!ReferenceEquals(args.OldValue, args.NewValue))
+        {
+            ResetZoomRequested?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     private void TransportControlsOnPlaybackPositionChangeRequested(SystemMediaTransportControls sender, PlaybackPositionChangeRequestedEventArgs args)

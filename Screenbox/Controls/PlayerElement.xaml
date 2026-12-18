@@ -2,6 +2,7 @@
     x:Class="Screenbox.Controls.PlayerElement"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ctAnimations="using:CommunityToolkit.WinUI.Animations"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:vlcSharp="using:Screenbox.Controls"
@@ -28,6 +29,7 @@
             ManipulationDelta="VideoViewButton_ManipulationDelta"
             ManipulationMode="TranslateX,TranslateY"
             PointerCanceled="VideoViewButton_OnPointerCanceled"
+            PointerCaptureLost="VideoViewButton_OnPointerCaptureLost"
             PointerMoved="VideoViewButton_OnPointerMoved"
             PointerPressed="VideoViewButton_OnPointerPressed"
             PointerReleased="VideoViewButton_OnPointerReleased"
@@ -36,14 +38,51 @@
             <Border Background="Transparent" />
         </UserControl>
 
-        <vlcSharp:VideoView
-            x:Name="VlcVideoView"
+        <Grid
+            x:Name="VideoViewportClip"
             Canvas.ZIndex="0"
-            FlowDirection="LeftToRight"
-            Initialized="VlcVideoView_OnInitialized"
             IsHitTestVisible="False"
-            KeyboardAcceleratorPlacementMode="Hidden"
-            MediaPlayer="{x:Bind ViewModel.VlcPlayer}"
-            SizeChanged="VlcVideoView_OnSizeChanged" />
+            SizeChanged="VideoViewportClip_OnSizeChanged">
+            <vlcSharp:VideoView
+                x:Name="VlcVideoView"
+                FlowDirection="LeftToRight"
+                Initialized="VlcVideoView_OnInitialized"
+                IsHitTestVisible="False"
+                KeyboardAcceleratorPlacementMode="Hidden"
+                MediaPlayer="{x:Bind ViewModel.VlcPlayer}"
+                SizeChanged="VlcVideoView_OnSizeChanged" />
+        </Grid>
+
+        <Border
+            x:Name="ZoomIndicatorBorder"
+            Margin="0,60,0,0"
+            Padding="12,6,12,7"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Top"
+            AutomationProperties.AccessibilityView="Raw"
+            Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource SurfaceStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            Canvas.ZIndex="2"
+            CornerRadius="{StaticResource OverlayCornerRadius}"
+            IsHitTestVisible="False"
+            Visibility="Collapsed">
+            <ctAnimations:Implicit.ShowAnimations>
+                <ctAnimations:OpacityAnimation
+                    EasingType="Linear"
+                    To="1"
+                    Duration="{StaticResource ControlFastAnimationDuration}" />
+            </ctAnimations:Implicit.ShowAnimations>
+            <ctAnimations:Implicit.HideAnimations>
+                <ctAnimations:OpacityAnimation
+                    EasingType="Linear"
+                    To="0"
+                    Duration="{StaticResource ControlFastAnimationDuration}" />
+            </ctAnimations:Implicit.HideAnimations>
+            <TextBlock
+                x:Name="ZoomIndicatorText"
+                Style="{StaticResource BodyStrongTextBlockStyle}"
+                TextAlignment="Center" />
+        </Border>
     </Grid>
 </UserControl>

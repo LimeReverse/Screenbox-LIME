@@ -77,6 +77,16 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-
 
+      - name: Build LimePinHelper
+        run: |
+          & "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" `
+            /target:winexe `
+            /platform:anycpu `
+            /optimize+ `
+            /nologo `
+            /out:"$env:APP_PROJ_PATH\LimePinHelper.exe" `
+            "tools\LimePinHelper\Program.cs"
+
       - name: Build app package
         run: |
           msbuild $env:APP_PROJ_PATH/Screenbox.csproj `

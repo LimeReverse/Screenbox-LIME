@@ -516,6 +516,33 @@ public sealed partial class PlayerPage : Page
         args.Handled = true;
     }
 
+    private void VideoZoomKeyboardAccelerator_OnInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (ViewModel.PlayerVisibility != PlayerVisibilityState.Visible || ViewModel.AudioOnly)
+        {
+            return;
+        }
+
+        switch (args.KeyboardAccelerator.Key)
+        {
+            case KeyboardAcceleratorHelper.OemPlus:
+            case VirtualKey.Add:
+                VideoView.ZoomIn();
+                args.Handled = true;
+                break;
+            case KeyboardAcceleratorHelper.OemMinus:
+            case VirtualKey.Subtract:
+                VideoView.ZoomOut();
+                args.Handled = true;
+                break;
+            case VirtualKey.Number0:
+            case VirtualKey.NumberPad0:
+                VideoView.ResetZoom();
+                args.Handled = true;
+                break;
+        }
+    }
+
     private void WindowResizeKeyboardAccelerator_OnInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         var boundsRect = Window.Current.CoreWindow.Bounds;

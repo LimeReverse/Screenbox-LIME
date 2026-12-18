@@ -17,4 +17,13 @@ public sealed partial class WindowContext : ObservableRecipient
     [ObservableProperty]
     [NotifyPropertyChangedRecipients]
     public partial WindowViewMode ViewMode { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the application window is pinned always on top in place.
+    /// Broadcasts a <see cref="CommunityToolkit.Mvvm.Messaging.Messages.PropertyChangedMessage{T}"/> via the
+    /// messenger when changed.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedRecipients]
+    public partial bool IsPinned { get; set; }
 }

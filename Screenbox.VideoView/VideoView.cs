@@ -6,6 +6,7 @@ using SharpGen.Runtime;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
+using Windows.Graphics.Display;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 
@@ -29,11 +30,31 @@ public partial class VideoView : SwapChainPanel
     private ID3D11Device? _d3d11Device;
     private ID3D11DeviceContext? _d3d11Context;
     private IDXGISwapChain1? _swapChain;
+    private DisplayInformation? _displayInformation;
 
     private bool _loaded;
     private bool _isRecreating;
+    private double _lastBaseScaleX = 1.0;
+    private double _lastBaseScaleY = 1.0;
+    private double _lastAppliedMatrixScaleX;
+    private double _lastAppliedMatrixScaleY;
     private static readonly Guid SWAPCHAIN_WIDTH = new("f1b59347-1643-411a-ad6b-c780177a06b6");
     private static readonly Guid SWAPCHAIN_HEIGHT = new("6ea976a0-9d60-4bb7-a5a9-7dd1187fc9bd");
+
+    /// <summary>
+    /// Gets the current GPU viewport zoom factor (<c>1.0</c> = 100%).
+    /// </summary>
+    public double ZoomFactor { get; private set; } = 1.0;
+
+    /// <summary>
+    /// Gets the current horizontal viewport pan offset in DIPs.
+    /// </summary>
+    public double PanX { get; private set; }
+
+    /// <summary>
+    /// Gets the current vertical viewport pan offset in DIPs.
+    /// </summary>
+    public double PanY { get; private set; }
 
     public event EventHandler<VideoViewInitializedEventArgs>? Initialized;
 
@@ -48,6 +69,11 @@ public partial class VideoView : SwapChainPanel
 
     public VideoView()
     {
+        Loaded += (s, e) =>
+        {
+            AttachDisplayInformation();
+            ApplyViewportTransform();
+        };
         SizeChanged += (s, e) =>
         {
             if (_loaded)
@@ -70,7 +96,94 @@ public partial class VideoView : SwapChainPanel
                 CreateSwapChain();
             }
         };
-        Unloaded += (s, e) => DestroySwapChain();
+        Unloaded += (s, e) =>
+        {
+            DetachDisplayInformation();
+            DestroySwapChain();
+        };
+    }
+
+    /// <summary>
+    /// Applies a GPU-composited viewport zoom and pan transform via DirectComposition.
+    /// </summary>
+    /// <remarks>
+    /// Uses <see cref="UIElement.Scale"/> and <see cref="UIElement.Translation"/> rather than
+    /// <see cref="IDXGISwapChain2.MatrixTransform"/> so that zoom and pan update at native
+    /// display refresh rate identically whether video playback is playing or paused.
+    /// </remarks>
+    /// <param name="zoom">The zoom factor; values less than or equal to <c>1.0</c> reset zoom and pan.</param>
+    /// <param name="panX">The horizontal translation offset in DIPs.</param>
+    /// <param name="panY">The vertical translation offset in DIPs.</param>
+    public void SetViewportTransform(double zoom, double panX, double panY)
+    {
+        if (!double.IsFinite(zoom) || zoom <= 1.0)
+        {
+            ZoomFactor = 1.0;
+            PanX = 0.0;
+            PanY = 0.0;
+        }
+        else
+        {
+            ZoomFactor = zoom;
+            PanX = double.IsFinite(panX) ? panX : 0.0;
+            PanY = double.IsFinite(panY) ? panY : 0.0;
+        }
+
+        ApplyViewportTransform();
+    }
+
+    /// <summary>
+    /// Resets the viewport zoom and pan transform to default (<c>1.0</c>, <c>(0, 0)</c>).
+    /// </summary>
+    public void ResetViewportTransform()
+    {
+        SetViewportTransform(1.0, 0.0, 0.0);
+    }
+
+    private void ApplyViewportTransform()
+    {
+        CenterPoint = Vector3.Zero;
+        float scale = (float)ZoomFactor;
+        Scale = new Vector3(scale, scale, 1.0f);
+        Translation = new Vector3((float)PanX, (float)PanY, 0.0f);
+    }
+
+    private void AttachDisplayInformation()
+    {
+        if (_displayInformation is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            _displayInformation = DisplayInformation.GetForCurrentView();
+            _displayInformation.DpiChanged += DisplayInformation_OnDpiChanged;
+        }
+        catch (Exception)
+        {
+            _displayInformation = null;
+        }
+    }
+
+    private void DetachDisplayInformation()
+    {
+        if (_displayInformation is null)
+        {
+            return;
+        }
+
+        _displayInformation.DpiChanged -= DisplayInformation_OnDpiChanged;
+        _displayInformation = null;
+    }
+
+    private void DisplayInformation_OnDpiChanged(DisplayInformation sender, object args)
+    {
+        if (_loaded)
+        {
+            TryExecuteUpdate(UpdateScale);
+            TryExecuteUpdate(UpdateSize);
+        }
     }
 
     private void TryExecuteUpdate(Action updateAction)
@@ -108,14 +221,13 @@ public partial class VideoView : SwapChainPanel
     {
         if (!double.IsFinite(ActualWidth) || !double.IsFinite(ActualHeight) ||
             ActualWidth <= 0 || ActualHeight <= 0 ||
-            !double.IsFinite(CompositionScaleX) || !double.IsFinite(CompositionScaleY) ||
-            CompositionScaleX <= 0 || CompositionScaleY <= 0)
+            !TryGetBaseCompositionScale(out double scaleX, out double scaleY))
         {
             return;
         }
 
-        uint width = (uint)Math.Clamp(Math.Round(ActualWidth * CompositionScaleX), 1.0, MaxTextureDimension);
-        uint height = (uint)Math.Clamp(Math.Round(ActualHeight * CompositionScaleY), 1.0, MaxTextureDimension);
+        uint width = (uint)Math.Clamp(Math.Round(ActualWidth * scaleX), 1.0, MaxTextureDimension);
+        uint height = (uint)Math.Clamp(Math.Round(ActualHeight * scaleY), 1.0, MaxTextureDimension);
 
         DestroySwapChain();
 
@@ -176,6 +288,7 @@ public partial class VideoView : SwapChainPanel
             _loaded = true;
             UpdateScale();
             UpdateSize();
+            ApplyViewportTransform();
 
             string[] options =
             [
@@ -202,14 +315,13 @@ public partial class VideoView : SwapChainPanel
 
         if (!double.IsFinite(ActualWidth) || !double.IsFinite(ActualHeight) ||
             ActualWidth <= 0 || ActualHeight <= 0 ||
-            !double.IsFinite(CompositionScaleX) || !double.IsFinite(CompositionScaleY) ||
-            CompositionScaleX <= 0 || CompositionScaleY <= 0)
+            !TryGetBaseCompositionScale(out double scaleX, out double scaleY))
         {
             return;
         }
 
-        int w = (int)Math.Clamp(Math.Round(ActualWidth * CompositionScaleX), 1.0, MaxTextureDimension);
-        int h = (int)Math.Clamp(Math.Round(ActualHeight * CompositionScaleY), 1.0, MaxTextureDimension);
+        int w = (int)Math.Clamp(Math.Round(ActualWidth * scaleX), 1.0, MaxTextureDimension);
+        int h = (int)Math.Clamp(Math.Round(ActualHeight * scaleY), 1.0, MaxTextureDimension);
 
         _swapChain.SetPrivateData(SWAPCHAIN_WIDTH, sizeof(int), new IntPtr(&w));
         _swapChain.SetPrivateData(SWAPCHAIN_HEIGHT, sizeof(int), new IntPtr(&h));
@@ -222,8 +334,13 @@ public partial class VideoView : SwapChainPanel
             return;
         }
 
-        if (!double.IsFinite(CompositionScaleX) || !double.IsFinite(CompositionScaleY) ||
-            CompositionScaleX <= 0 || CompositionScaleY <= 0)
+        if (!TryGetBaseCompositionScale(out double scaleX, out double scaleY))
+        {
+            return;
+        }
+
+        if (Math.Abs(scaleX - _lastAppliedMatrixScaleX) < 1e-4 &&
+            Math.Abs(scaleY - _lastAppliedMatrixScaleY) < 1e-4)
         {
             return;
         }
@@ -232,11 +349,68 @@ public partial class VideoView : SwapChainPanel
         if (swapChain2 is not null)
         {
             var matrix = new Matrix3x2(
-                1.0f / (float)CompositionScaleX, 0.0f,
-                0.0f, 1.0f / (float)CompositionScaleY,
+                1.0f / (float)scaleX, 0.0f,
+                0.0f, 1.0f / (float)scaleY,
                 0.0f, 0.0f
             );
             swapChain2.MatrixTransform = matrix;
+            _lastAppliedMatrixScaleX = scaleX;
+            _lastAppliedMatrixScaleY = scaleY;
+        }
+    }
+
+    private bool TryGetBaseCompositionScale(out double scaleX, out double scaleY)
+    {
+        // Prefer DisplayInformation.RawPixelsPerViewPixel directly because SwapChainPanel
+        // can fire CompositionScaleChanged asynchronously with a stale zoom-folded scale
+        // during rapid zoom or reset transitions. DpiChanged keeps this synchronized across
+        // monitor DPI changes while keeping UpdateScale() race-free during zoom/pan.
+        double displayScale = TryGetDisplayScale();
+        if (displayScale > 0)
+        {
+            scaleX = displayScale;
+            scaleY = displayScale;
+            _lastBaseScaleX = displayScale;
+            _lastBaseScaleY = displayScale;
+            return true;
+        }
+
+        if (ZoomFactor > 1.0 &&
+            double.IsFinite(_lastBaseScaleX) && double.IsFinite(_lastBaseScaleY) &&
+            _lastBaseScaleX > 0 && _lastBaseScaleY > 0)
+        {
+            scaleX = _lastBaseScaleX;
+            scaleY = _lastBaseScaleY;
+            return true;
+        }
+
+        double rawX = CompositionScaleX;
+        double rawY = CompositionScaleY;
+        if (!double.IsFinite(rawX) || !double.IsFinite(rawY) || rawX <= 0 || rawY <= 0)
+        {
+            scaleX = 0;
+            scaleY = 0;
+            return false;
+        }
+
+        scaleX = rawX;
+        scaleY = rawY;
+        _lastBaseScaleX = rawX;
+        _lastBaseScaleY = rawY;
+        return true;
+    }
+
+    private double TryGetDisplayScale()
+    {
+        try
+        {
+            DisplayInformation info = _displayInformation ?? DisplayInformation.GetForCurrentView();
+            double scale = info.RawPixelsPerViewPixel;
+            return double.IsFinite(scale) && scale > 0 ? scale : 0;
+        }
+        catch (Exception)
+        {
+            return 0;
         }
     }
 
@@ -264,6 +438,8 @@ public partial class VideoView : SwapChainPanel
         _d3d11Context = null;
         _d3d11Device = null;
         _loaded = false;
+        _lastAppliedMatrixScaleX = 0;
+        _lastAppliedMatrixScaleY = 0;
     }
 
     private static bool IsGraphicsException(Exception ex)

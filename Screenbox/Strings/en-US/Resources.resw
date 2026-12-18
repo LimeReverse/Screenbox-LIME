@@ -352,7 +352,7 @@
     <value>Settings</value>
   </data>
   <data name="WelcomePanelHeader" xml:space="preserve">
-    <value>Welcome to ScreenBoxLime</value>
+    <value>Welcome to LimeBox</value>
   </data>
   <data name="WelcomePanelSubtext" xml:space="preserve">
     <value>Let's start playing some of your media content to get things going.</value>
@@ -571,7 +571,7 @@
     <comment>#Format[Plural Int]</comment>
   </data>
   <data name="AccessDeniedMessage" xml:space="preserve">
-    <value>Access denied. Please verify your privacy settings to ensure ScreenBoxLime has sufficient permissions.</value>
+    <value>Access denied. Please verify your privacy settings to ensure LimeBox has sufficient permissions.</value>
   </data>
   <data name="AccessDeniedMusicLibraryTitle" xml:space="preserve">
     <value>Can't access music library</value>
@@ -697,7 +697,7 @@
     <value>Slide vertically to adjust volume</value>
   </data>
   <data name="AppFriendlyName" xml:space="preserve">
-    <value>ScreenBoxLime Media Player</value>
+    <value>LimeBox Media Player</value>
   </data>
   <data name="HyperlinkSourceCode" xml:space="preserve">
     <value>Source code</value>

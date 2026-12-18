@@ -361,3 +361,6 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# Full-trust pin helper binary (compiled by CI before MSBuild)
+Screenbox/LimePinHelper.exe

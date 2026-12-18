@@ -159,15 +159,36 @@
                 Key="{x:Bind helpers:KeyboardAcceleratorHelper.OemComma}"
                 Invoked="PlaybackRateKeyboardAccelerator_OnInvoked"
                 Modifiers="Shift" />
-            <!--  Window resize  -->
+            <!--  Video zoom  -->
             <KeyboardAccelerator
                 Key="{x:Bind helpers:KeyboardAcceleratorHelper.OemPlus}"
-                Invoked="WindowResizeKeyboardAccelerator_OnInvoked"
+                Invoked="VideoZoomKeyboardAccelerator_OnInvoked"
+                Modifiers="Control" />
+            <KeyboardAccelerator
+                Key="{x:Bind helpers:KeyboardAcceleratorHelper.OemPlus}"
+                Invoked="VideoZoomKeyboardAccelerator_OnInvoked"
+                Modifiers="Control,Shift" />
+            <KeyboardAccelerator
+                Key="Add"
+                Invoked="VideoZoomKeyboardAccelerator_OnInvoked"
                 Modifiers="Control" />
             <KeyboardAccelerator
                 Key="{x:Bind helpers:KeyboardAcceleratorHelper.OemMinus}"
-                Invoked="WindowResizeKeyboardAccelerator_OnInvoked"
+                Invoked="VideoZoomKeyboardAccelerator_OnInvoked"
                 Modifiers="Control" />
+            <KeyboardAccelerator
+                Key="Subtract"
+                Invoked="VideoZoomKeyboardAccelerator_OnInvoked"
+                Modifiers="Control" />
+            <KeyboardAccelerator
+                Key="Number0"
+                Invoked="VideoZoomKeyboardAccelerator_OnInvoked"
+                Modifiers="Control" />
+            <KeyboardAccelerator
+                Key="NumberPad0"
+                Invoked="VideoZoomKeyboardAccelerator_OnInvoked"
+                Modifiers="Control" />
+            <!--  Window resize  -->
             <KeyboardAccelerator Key="Number1" Invoked="WindowResizeKeyboardAccelerator_OnInvoked" />
             <KeyboardAccelerator Key="Number2" Invoked="WindowResizeKeyboardAccelerator_OnInvoked" />
             <KeyboardAccelerator Key="Number3" Invoked="WindowResizeKeyboardAccelerator_OnInvoked" />

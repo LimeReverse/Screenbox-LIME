@@ -66,6 +66,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="LimePinHelper.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('LimePinHelper.exe')" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Screenbox.Core\Screenbox.Core.csproj" />
     <ProjectReference Include="..\Screenbox.Lively\Screenbox.Lively.csproj" />
     <ProjectReference Include="..\Screenbox.UI\Screenbox.UI.csproj" />

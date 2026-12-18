@@ -43,10 +43,10 @@ param (
     [string]$Identity = 'Store'
 )
 
-New-Variable -Name StoreIdentityName -Value "LimeReverse.ScreenBoxLime" -Option Constant
+New-Variable -Name StoreIdentityName -Value "LimeReverse.LimeBox" -Option Constant
 New-Variable -Name StoreIdentityPublisher -Value "CN=Lime" -Option Constant
 New-Variable -Name StoreDisplayName -Value "ms-resource:ManifestResources/FriendlyAppDisplayName" -Option Constant
-New-Variable -Name SideloadDisplayName -Value "ScreenBoxLime Media Player" -Option Constant
+New-Variable -Name SideloadDisplayName -Value "LimeBox Media Player" -Option Constant
 
 New-Variable -Name UnsignedOid -Value "2.25.311729368913984317654407730594956997722=1" -Option Constant
 
