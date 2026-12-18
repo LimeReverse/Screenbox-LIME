@@ -375,14 +375,15 @@ public sealed partial class PlayerControlsViewModel : ObservableRecipient,
         {
             await _windowService.TryExitCompactLayoutAsync();
         }
-        else if (MediaPlayer?.NaturalVideoHeight > 0)
-        {
-            double aspectRatio = MediaPlayer.NaturalVideoWidth / (double)MediaPlayer.NaturalVideoHeight;
-            await _windowService.TryEnterCompactLayoutAsync(new Size(240 * aspectRatio, 240));
-        }
         else
         {
-            await _windowService.TryEnterCompactLayoutAsync(new Size(240, 240));
+            // Pin the window on top at its current size instead of shrinking it to a small overlay.
+            // Windows may clamp the size to the maximum it allows for always-on-top windows.
+            Size currentSize = _windowService.GetWindowSize();
+            if (!await _windowService.TryEnterCompactLayoutAsync(currentSize))
+            {
+                await _windowService.TryEnterCompactLayoutAsync(Size.Empty);
+            }
         }
     }
 

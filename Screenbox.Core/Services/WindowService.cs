@@ -90,6 +90,13 @@ public sealed class WindowService : IWindowService
         return GetMaxWindowSize(view, displayInformation);
     }
 
+    /// <inheritdoc/>
+    public Size GetWindowSize()
+    {
+        Rect bounds = Window.Current.Bounds;
+        return new Size(bounds.Width, bounds.Height);
+    }
+
     private static Size GetMaxWindowSize(ApplicationView view, DisplayInformation displayInformation)
     {
         double maxWidth = displayInformation.ScreenWidthInRawPixels / displayInformation.RawPixelsPerViewPixel;

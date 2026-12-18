@@ -121,7 +121,7 @@
     <value>Frame saved</value>
   </data>
   <data name="CompactOverlayToggle_Variant0" xml:space="preserve">
-    <value>Picture in picture</value>
+    <value>Pin on top</value>
   </data>
   <data name="SaveCurrentFrame" xml:space="preserve">
     <value>Save current frame</value>
@@ -191,7 +191,7 @@
     <value>Seek</value>
   </data>
   <data name="CompactOverlayToggle_Variant1" xml:space="preserve">
-    <value>Exit picture in picture</value>
+    <value>Unpin</value>
   </data>
   <data name="Next" xml:space="preserve">
     <value>Next</value>

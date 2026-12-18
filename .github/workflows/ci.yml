@@ -1,9 +1,11 @@
 name: Continuous Integration
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
+      - lime
     paths-ignore:
       - 'assets/**'
       - 'docs/**'
