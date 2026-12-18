@@ -62,6 +62,12 @@ public sealed partial class PlayerControls : UserControl
         _castFlyout.ShowAt(MoreButton, new FlyoutShowOptions { Placement = GlobalizationHelper.MirrorWhenRightToLeft(FlyoutPlacementMode.TopEdgeAlignedRight) });
     }
 
+    private void CastButton_OnClick(object sender, RoutedEventArgs e)
+    {
+        _castFlyout ??= CastControl.GetFlyout();
+        _castFlyout.ShowAt(CastButton, new FlyoutShowOptions { Placement = GlobalizationHelper.MirrorWhenRightToLeft(FlyoutPlacementMode.TopEdgeAlignedRight) });
+    }
+
     [DynamicWindowsRuntimeCast(typeof(Flyout))]
     private void CustomSpeedMenuItem_OnClick(object sender, RoutedEventArgs e)
     {
@@ -75,6 +81,14 @@ public sealed partial class PlayerControls : UserControl
         Flyout customAspectFlyout = (Flyout)Resources["CustomAspectRatioFlyout"];
         AspectRatioTextBox.Header = Strings.Resources.CustomAspectRatio;
         customAspectFlyout.ShowAt(MoreButton);
+    }
+
+    [DynamicWindowsRuntimeCast(typeof(Flyout))]
+    private void CustomAspectRatioToolbarMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        Flyout customAspectFlyout = (Flyout)Resources["CustomAspectRatioFlyout"];
+        AspectRatioTextBox.Header = Strings.Resources.CustomAspectRatio;
+        customAspectFlyout.ShowAt(AspectRatioButton);
     }
 
     private bool IsCastButtonEnabled(bool hasActiveItem)
@@ -92,7 +106,7 @@ public sealed partial class PlayerControls : UserControl
     {
         string aspectRatio = AspectRatioTextBox.Text;
         if (!aspectRatio.Contains(':')) return;
-        if (AspectRatioSubMenu.Items?.FirstOrDefault(x => (string)x.Tag == aspectRatio) is RadioMenuFlyoutItem
+        if (AspectRatioSubMenu.Items?.FirstOrDefault(x => x.Tag as string == aspectRatio) is RadioMenuFlyoutItem
             matchItem)
         {
             matchItem.IsChecked = true;
@@ -102,6 +116,16 @@ public sealed partial class PlayerControls : UserControl
         {
             CustomAspectRatioMenuItem.IsChecked = true;
             ViewModel.SetAspectRatioCommand.Execute(aspectRatio);
+        }
+
+        if (AspectRatioFlyout.Items?.FirstOrDefault(x => x.Tag as string == aspectRatio) is RadioMenuFlyoutItem
+            toolbarMatchItem)
+        {
+            toolbarMatchItem.IsChecked = true;
+        }
+        else
+        {
+            CustomAspectRatioToolbarMenuItem.IsChecked = true;
         }
     }
 

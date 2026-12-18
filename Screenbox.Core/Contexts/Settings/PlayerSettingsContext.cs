@@ -16,6 +16,22 @@ public sealed partial class PlayerSettingsContext : SettingsContextBase<PlayerSe
     private const string ShowControlsKey = "Player/ShowControls";
     private const string ControlsHideDelayKey = "Player/ControlsHideDelay";
     private const string ShowChaptersKey = "Player/ShowChapters";
+    private const string ScrollToZoomKey = "Player/ScrollToZoom";
+    private const string ShowShuffleButtonKey = "Player/ShowShuffleButton";
+    private const string ShowRepeatButtonKey = "Player/ShowRepeatButton";
+    private const string ShowAudioAndCaptionButtonKey = "Player/ShowAudioAndCaptionButton";
+    private const string ShowZoomModeButtonKey = "Player/ShowZoomModeButton";
+    private const string ShowPinButtonKey = "Player/ShowPinButton";
+    private const string ShowFullscreenButtonKey = "Player/ShowFullscreenButton";
+    private const string ShowOpenFilesButtonKey = "Player/ShowOpenFilesButton";
+    private const string ShowAddToPlaylistButtonKey = "Player/ShowAddToPlaylistButton";
+    private const string ShowOpenWithButtonKey = "Player/ShowOpenWithButton";
+    private const string ShowOpenInExplorerButtonKey = "Player/ShowOpenInExplorerButton";
+    private const string ShowPropertiesButtonKey = "Player/ShowPropertiesButton";
+    private const string ShowPlaybackSpeedButtonKey = "Player/ShowPlaybackSpeedButton";
+    private const string ShowSaveFrameButtonKey = "Player/ShowSaveFrameButton";
+    private const string ShowCastButtonKey = "Player/ShowCastButton";
+    private const string ShowAspectRatioButtonKey = "Player/ShowAspectRatioButton";
     private const string PersistentShowRemainingTimeKey = "Values/ShowRemainingTime";
     private const string RewindStepKey = "Player/RewindStep";
     private const string FastForwardStepKey = "Player/FastForwardStep";
@@ -57,6 +73,102 @@ public sealed partial class PlayerSettingsContext : SettingsContextBase<PlayerSe
     {
         get => Get(ShowChaptersKey, true);
         set => Set(ShowChaptersKey, value);
+    }
+
+    public bool ScrollToZoom
+    {
+        get => Get(ScrollToZoomKey, false);
+        set => Set(ScrollToZoomKey, value);
+    }
+
+    public bool ShowShuffleButton
+    {
+        get => Get(ShowShuffleButtonKey, true);
+        set => Set(ShowShuffleButtonKey, value);
+    }
+
+    public bool ShowRepeatButton
+    {
+        get => Get(ShowRepeatButtonKey, true);
+        set => Set(ShowRepeatButtonKey, value);
+    }
+
+    public bool ShowAudioAndCaptionButton
+    {
+        get => Get(ShowAudioAndCaptionButtonKey, true);
+        set => Set(ShowAudioAndCaptionButtonKey, value);
+    }
+
+    public bool ShowZoomModeButton
+    {
+        get => Get(ShowZoomModeButtonKey, true);
+        set => Set(ShowZoomModeButtonKey, value);
+    }
+
+    public bool ShowPinButton
+    {
+        get => Get(ShowPinButtonKey, true);
+        set => Set(ShowPinButtonKey, value);
+    }
+
+    public bool ShowFullscreenButton
+    {
+        get => Get(ShowFullscreenButtonKey, true);
+        set => Set(ShowFullscreenButtonKey, value);
+    }
+
+    public bool ShowOpenFilesButton
+    {
+        get => Get(ShowOpenFilesButtonKey, false);
+        set => Set(ShowOpenFilesButtonKey, value);
+    }
+
+    public bool ShowAddToPlaylistButton
+    {
+        get => Get(ShowAddToPlaylistButtonKey, false);
+        set => Set(ShowAddToPlaylistButtonKey, value);
+    }
+
+    public bool ShowOpenWithButton
+    {
+        get => Get(ShowOpenWithButtonKey, false);
+        set => Set(ShowOpenWithButtonKey, value);
+    }
+
+    public bool ShowOpenInExplorerButton
+    {
+        get => Get(ShowOpenInExplorerButtonKey, false);
+        set => Set(ShowOpenInExplorerButtonKey, value);
+    }
+
+    public bool ShowPropertiesButton
+    {
+        get => Get(ShowPropertiesButtonKey, false);
+        set => Set(ShowPropertiesButtonKey, value);
+    }
+
+    public bool ShowPlaybackSpeedButton
+    {
+        get => Get(ShowPlaybackSpeedButtonKey, false);
+        set => Set(ShowPlaybackSpeedButtonKey, value);
+    }
+
+    public bool ShowSaveFrameButton
+    {
+        get => Get(ShowSaveFrameButtonKey, false);
+        set => Set(ShowSaveFrameButtonKey, value);
+    }
+
+    public bool ShowCastButton
+    {
+        get => Get(ShowCastButtonKey, false);
+        set => Set(ShowCastButtonKey, value);
+    }
+
+    public bool ShowAspectRatioButton
+    {
+        get => Get(ShowAspectRatioButtonKey, false);
+        set => Set(ShowAspectRatioButtonKey, value);
     }
 
     public bool ShowRemainingTime

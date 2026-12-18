@@ -52,6 +52,22 @@ public sealed partial class PlayerControlsViewModel : ObservableRecipient,
     [ObservableProperty] public partial bool IsMinimal { get; set; }
     [ObservableProperty] public partial bool PlayerShowChapters { get; set; }
     [ObservableProperty] public partial bool IsDisplayingRemainingTime { get; set; }
+    [ObservableProperty] public partial bool IsScrollToZoomEnabled { get; set; }
+    [ObservableProperty] public partial bool ShowShuffleButton { get; set; }
+    [ObservableProperty] public partial bool ShowRepeatButton { get; set; }
+    [ObservableProperty] public partial bool ShowAudioAndCaptionButton { get; set; }
+    [ObservableProperty] public partial bool ShowZoomModeButton { get; set; }
+    [ObservableProperty] public partial bool ShowPinButton { get; set; }
+    [ObservableProperty] public partial bool ShowFullscreenButton { get; set; }
+    [ObservableProperty] public partial bool ShowOpenFilesButton { get; set; }
+    [ObservableProperty] public partial bool ShowAddToPlaylistButton { get; set; }
+    [ObservableProperty] public partial bool ShowOpenWithButton { get; set; }
+    [ObservableProperty] public partial bool ShowOpenInExplorerButton { get; set; }
+    [ObservableProperty] public partial bool ShowPropertiesButton { get; set; }
+    [ObservableProperty] public partial bool ShowPlaybackSpeedButton { get; set; }
+    [ObservableProperty] public partial bool ShowSaveFrameButton { get; set; }
+    [ObservableProperty] public partial bool ShowCastButton { get; set; }
+    [ObservableProperty] public partial bool ShowAspectRatioButton { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShouldBeAdaptive))]
@@ -95,6 +111,22 @@ public sealed partial class PlayerControlsViewModel : ObservableRecipient,
         IsPinned = windowService.IsPinned;
         IsDisplayingRemainingTime = playerSettings.ShowRemainingTime;
         PlayerShowChapters = playerSettings.ShowChapters;
+        IsScrollToZoomEnabled = playerSettings.ScrollToZoom;
+        ShowShuffleButton = playerSettings.ShowShuffleButton;
+        ShowRepeatButton = playerSettings.ShowRepeatButton;
+        ShowAudioAndCaptionButton = playerSettings.ShowAudioAndCaptionButton;
+        ShowZoomModeButton = playerSettings.ShowZoomModeButton;
+        ShowPinButton = playerSettings.ShowPinButton;
+        ShowFullscreenButton = playerSettings.ShowFullscreenButton;
+        ShowOpenFilesButton = playerSettings.ShowOpenFilesButton;
+        ShowAddToPlaylistButton = playerSettings.ShowAddToPlaylistButton;
+        ShowOpenWithButton = playerSettings.ShowOpenWithButton;
+        ShowOpenInExplorerButton = playerSettings.ShowOpenInExplorerButton;
+        ShowPropertiesButton = playerSettings.ShowPropertiesButton;
+        ShowPlaybackSpeedButton = playerSettings.ShowPlaybackSpeedButton;
+        ShowSaveFrameButton = playerSettings.ShowSaveFrameButton;
+        ShowCastButton = playerSettings.ShowCastButton;
+        ShowAspectRatioButton = playerSettings.ShowAspectRatioButton;
         PlayQueue = playQueue;
         PlayQueue.PropertyChanged += PlayQueueOnPropertyChanged;
 
@@ -116,13 +148,62 @@ public sealed partial class PlayerControlsViewModel : ObservableRecipient,
 
     public void Receive(SettingChangedMessage<PlayerSettingsContext, bool> message)
     {
-        if (message.PropertyName == nameof(PlayerSettingsContext.ShowChapters))
+        switch (message.PropertyName)
         {
-            PlayerShowChapters = message.NewValue;
-        }
-        else if (message.PropertyName == nameof(PlayerSettingsContext.AdvancedMode))
-        {
-            IsAdvancedModeActive = message.NewValue;
+            case nameof(PlayerSettingsContext.ShowChapters):
+                PlayerShowChapters = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.AdvancedMode):
+                IsAdvancedModeActive = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ScrollToZoom):
+                IsScrollToZoomEnabled = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowShuffleButton):
+                ShowShuffleButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowRepeatButton):
+                ShowRepeatButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowAudioAndCaptionButton):
+                ShowAudioAndCaptionButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowZoomModeButton):
+                ShowZoomModeButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowPinButton):
+                ShowPinButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowFullscreenButton):
+                ShowFullscreenButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowOpenFilesButton):
+                ShowOpenFilesButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowAddToPlaylistButton):
+                ShowAddToPlaylistButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowOpenWithButton):
+                ShowOpenWithButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowOpenInExplorerButton):
+                ShowOpenInExplorerButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowPropertiesButton):
+                ShowPropertiesButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowPlaybackSpeedButton):
+                ShowPlaybackSpeedButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowSaveFrameButton):
+                ShowSaveFrameButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowCastButton):
+                ShowCastButton = message.NewValue;
+                break;
+            case nameof(PlayerSettingsContext.ShowAspectRatioButton):
+                ShowAspectRatioButton = message.NewValue;
+                break;
         }
     }
 
@@ -271,6 +352,11 @@ public sealed partial class PlayerControlsViewModel : ObservableRecipient,
     partial void OnIsDisplayingRemainingTimeChanged(bool value)
     {
         _playerSettings.ShowRemainingTime = value;
+    }
+
+    partial void OnIsScrollToZoomEnabledChanged(bool value)
+    {
+        _playerSettings.ScrollToZoom = value;
     }
 
     private void PlayQueueOnPropertyChanged(object? sender, PropertyChangedEventArgs e)

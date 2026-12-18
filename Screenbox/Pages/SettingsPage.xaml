@@ -462,6 +462,60 @@
 
                 <ctc:SettingsExpander
                     Margin="{StaticResource SettingsCardMargin}"
+                    Description="{x:Bind strings:Resources.SettingsCustomizePlayerControlsDescription}"
+                    Header="{x:Bind strings:Resources.SettingsCustomizePlayerControlsHeader}"
+                    HeaderIcon="{ui:FontIcon Glyph=&#xE9E9;}">
+                    <ctc:SettingsExpander.Items>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.Shuffle}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowShuffleButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.Repeat}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowRepeatButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.AudioAndCaption}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowAudioAndCaptionButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.ScrollToZoom}" Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowZoomModeButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.PinOnTop}" Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowPinButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.Fullscreen}" Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowFullscreenButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.OpenFiles}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowOpenFilesButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.AddToPlaylist}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowAddToPlaylistButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.OpenWith}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowOpenWithButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.OpenInFileExplorer}" Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowOpenInExplorerButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.Properties}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowPropertiesButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.PlaybackSpeed}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowPlaybackSpeedButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.SaveCurrentFrame}" Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowSaveFrameButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.Cast}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowCastButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="{x:Bind strings:Resources.AspectRatio}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.ShowAspectRatioButton, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                    </ctc:SettingsExpander.Items>
+                </ctc:SettingsExpander>
+
+                <ctc:SettingsExpander
+                    Margin="{StaticResource SettingsCardMargin}"
                     Header="{x:Bind strings:Resources.SettingsGesturesHeader}"
                     HeaderIcon="{ui:FontIcon Glyph=&#xEDA4;}"
                     Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">

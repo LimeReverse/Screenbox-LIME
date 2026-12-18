@@ -69,7 +69,6 @@ public sealed partial class PlayerElement : UserControl,
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
         _zoomIndicatorTimer = _dispatcherQueue.CreateTimer();
         DataContext = Ioc.Default.GetRequiredService<PlayerElementViewModel>();
-        VideoViewportClip.Clip = _viewportClipGeometry;
 
         _gestureRecognizer = new GestureRecognizer
         {
@@ -109,6 +108,7 @@ public sealed partial class PlayerElement : UserControl,
     {
         bool wasZoomed = VlcVideoView.ZoomFactor > MinZoomFactor || VlcVideoView.PanX != 0.0 || VlcVideoView.PanY != 0.0;
         VlcVideoView.ResetViewportTransform();
+        UpdateViewportClip(isZoomed: false);
 
         if (showIndicator)
         {
@@ -155,12 +155,10 @@ public sealed partial class PlayerElement : UserControl,
         Size newSize = e.NewSize;
         _viewportSize = newSize;
 
-        double width = double.IsFinite(newSize.Width) && newSize.Width > 0 ? newSize.Width : 0.0;
-        double height = double.IsFinite(newSize.Height) && newSize.Height > 0 ? newSize.Height : 0.0;
-        _viewportClipGeometry.Rect = new Rect(0, 0, width, height);
-
         if (VlcVideoView.ZoomFactor > MinZoomFactor)
         {
+            double width = double.IsFinite(newSize.Width) && newSize.Width > 0 ? newSize.Width : 0.0;
+            double height = double.IsFinite(newSize.Height) && newSize.Height > 0 ? newSize.Height : 0.0;
             double panX = oldSize.Width > 0 && width > 0 ? VlcVideoView.PanX * (width / oldSize.Width) : VlcVideoView.PanX;
             double panY = oldSize.Height > 0 && height > 0 ? VlcVideoView.PanY * (height / oldSize.Height) : VlcVideoView.PanY;
             ApplyViewportTransform(VlcVideoView.ZoomFactor, panX, panY, showIndicator: false);
@@ -375,17 +373,22 @@ public sealed partial class PlayerElement : UserControl,
         PointerPoint pointer = e.GetCurrentPoint(VideoViewportClip);
         PointerPointProperties properties = pointer.Properties;
 
-        if (!properties.IsHorizontalMouseWheel && IsControlKeyDown(e))
+        if (!properties.IsHorizontalMouseWheel)
         {
-            double steps = properties.MouseWheelDelta / 120.0;
-            if (steps != 0.0)
+            bool isControlDown = IsControlKeyDown(e);
+            bool shouldZoom = ViewModel.IsScrollToZoomEnabled ? !isControlDown : isControlDown;
+            if (shouldZoom)
             {
-                double factor = Math.Pow(WheelZoomStepFactor, steps);
-                ZoomAt(VlcVideoView.ZoomFactor * factor, pointer.Position);
-            }
+                double steps = properties.MouseWheelDelta / 120.0;
+                if (steps != 0.0)
+                {
+                    double factor = Math.Pow(WheelZoomStepFactor, steps);
+                    ZoomAt(VlcVideoView.ZoomFactor * factor, pointer.Position);
+                }
 
-            e.Handled = true;
-            return;
+                e.Handled = true;
+                return;
+            }
         }
 
         ViewModel.ProcessPointerWheelInput(properties.MouseWheelDelta, properties.IsHorizontalMouseWheel);
@@ -470,10 +473,27 @@ public sealed partial class PlayerElement : UserControl,
         }
 
         VlcVideoView.SetViewportTransform(clampedZoom, clampedPanX, clampedPanY);
+        UpdateViewportClip(clampedZoom > MinZoomFactor);
 
         if (showIndicator)
         {
             ShowZoomIndicator(clampedZoom);
+        }
+    }
+
+    private void UpdateViewportClip(bool isZoomed)
+    {
+        if (isZoomed)
+        {
+            _viewportClipGeometry.Rect = new Rect(0, 0, GetViewportWidth(), GetViewportHeight());
+            if (!ReferenceEquals(VideoViewportClip.Clip, _viewportClipGeometry))
+            {
+                VideoViewportClip.Clip = _viewportClipGeometry;
+            }
+        }
+        else if (VideoViewportClip.Clip is not null)
+        {
+            VideoViewportClip.Clip = null;
         }
     }
 

@@ -518,102 +518,303 @@
                 ShowValueText="False"
                 VolumeToggleButtonStyle="{StaticResource PlayerToggleButtonStyle}" />
             <!--  Shuffle  -->
-            <ToggleButton
-                x:Name="ShuffleButton"
-                Margin="0,0,4,0"
-                extensions:AcceleratorService.ToolTip="{x:Bind strings:Resources.ShuffleMode(ViewModel.PlayQueue.ShuffleMode), Mode=OneWay}"
-                AccessKey="{x:Bind strings:KeyboardResources.PlayerShuffleKey}"
-                AutomationProperties.Name="{x:Bind ShuffleButton.(extensions:AcceleratorService.ToolTip), Mode=OneWay}"
-                IsChecked="{x:Bind ViewModel.PlayQueue.ShuffleMode, Mode=TwoWay}"
-                IsEnabled="{x:Bind IsEnabled, Mode=OneWay}"
-                Style="{StaticResource PlayerToggleButtonStyle}">
-                <FontIcon FontFamily="{StaticResource ScreenboxSymbolThemeFontFamily}" Glyph="{x:Bind converters:GlyphConverter.ToShuffleGlyph(ViewModel.PlayQueue.ShuffleMode), Mode=OneWay}" />
-                <ToggleButton.KeyboardAccelerators>
-                    <KeyboardAccelerator Key="S" Modifiers="Control" />
-                </ToggleButton.KeyboardAccelerators>
-            </ToggleButton>
+            <Border Visibility="{x:Bind ViewModel.ShowShuffleButton, Mode=OneWay}">
+                <ToggleButton
+                    x:Name="ShuffleButton"
+                    Margin="0,0,4,0"
+                    extensions:AcceleratorService.ToolTip="{x:Bind strings:Resources.ShuffleMode(ViewModel.PlayQueue.ShuffleMode), Mode=OneWay}"
+                    AccessKey="{x:Bind strings:KeyboardResources.PlayerShuffleKey}"
+                    AutomationProperties.Name="{x:Bind ShuffleButton.(extensions:AcceleratorService.ToolTip), Mode=OneWay}"
+                    IsChecked="{x:Bind ViewModel.PlayQueue.ShuffleMode, Mode=TwoWay}"
+                    IsEnabled="{x:Bind IsEnabled, Mode=OneWay}"
+                    Style="{StaticResource PlayerToggleButtonStyle}">
+                    <FontIcon FontFamily="{StaticResource ScreenboxSymbolThemeFontFamily}" Glyph="{x:Bind converters:GlyphConverter.ToShuffleGlyph(ViewModel.PlayQueue.ShuffleMode), Mode=OneWay}" />
+                    <ToggleButton.KeyboardAccelerators>
+                        <KeyboardAccelerator Key="S" Modifiers="Control" />
+                    </ToggleButton.KeyboardAccelerators>
+                </ToggleButton>
+            </Border>
             <!--  Repeat  -->
-            <ToggleButton
-                x:Name="RepeatButton"
-                Margin="0,0,4,0"
-                extensions:AcceleratorService.ToolTip="{x:Bind strings:Resources.RepeatMode(ViewModel.PlayQueue.RepeatMode), Mode=OneWay}"
-                AccessKey="{x:Bind strings:KeyboardResources.PlayerRepeatKey}"
-                AutomationProperties.Name="{x:Bind RepeatButton.(extensions:AcceleratorService.ToolTip), Mode=OneWay}"
-                IsChecked="{x:Bind ViewModel.PlayQueue.RepeatMode, Converter={StaticResource ToggleButtonCheckToRepeatModeConverter}, Mode=TwoWay}"
-                IsEnabled="{x:Bind IsEnabled, Mode=OneWay}"
-                IsThreeState="True"
-                Style="{StaticResource PlayerToggleButtonStyle}">
-                <FontIcon FontFamily="{StaticResource ScreenboxSymbolThemeFontFamily}" Glyph="{x:Bind converters:GlyphConverter.ToRepeatGlyph(ViewModel.PlayQueue.RepeatMode), Mode=OneWay}" />
-                <ToggleButton.KeyboardAccelerators>
-                    <KeyboardAccelerator Key="R" Modifiers="Control" />
-                </ToggleButton.KeyboardAccelerators>
-            </ToggleButton>
+            <Border Visibility="{x:Bind ViewModel.ShowRepeatButton, Mode=OneWay}">
+                <ToggleButton
+                    x:Name="RepeatButton"
+                    Margin="0,0,4,0"
+                    extensions:AcceleratorService.ToolTip="{x:Bind strings:Resources.RepeatMode(ViewModel.PlayQueue.RepeatMode), Mode=OneWay}"
+                    AccessKey="{x:Bind strings:KeyboardResources.PlayerRepeatKey}"
+                    AutomationProperties.Name="{x:Bind RepeatButton.(extensions:AcceleratorService.ToolTip), Mode=OneWay}"
+                    IsChecked="{x:Bind ViewModel.PlayQueue.RepeatMode, Converter={StaticResource ToggleButtonCheckToRepeatModeConverter}, Mode=TwoWay}"
+                    IsEnabled="{x:Bind IsEnabled, Mode=OneWay}"
+                    IsThreeState="True"
+                    Style="{StaticResource PlayerToggleButtonStyle}">
+                    <FontIcon FontFamily="{StaticResource ScreenboxSymbolThemeFontFamily}" Glyph="{x:Bind converters:GlyphConverter.ToRepeatGlyph(ViewModel.PlayQueue.RepeatMode), Mode=OneWay}" />
+                    <ToggleButton.KeyboardAccelerators>
+                        <KeyboardAccelerator Key="R" Modifiers="Control" />
+                    </ToggleButton.KeyboardAccelerators>
+                </ToggleButton>
+            </Border>
             <!--  Audio & Captions  -->
-            <Button
-                x:Name="AudioAndCaptionButton"
-                Margin="0,0,4,0"
-                extensions:AcceleratorService.ToolTip="{x:Bind strings:Resources.AudioAndCaption}"
-                AccessKey="{x:Bind strings:KeyboardResources.PlayerAudioAndCaptionsKey}"
-                AutomationProperties.Name="{x:Bind AudioAndCaptionButton.(extensions:AcceleratorService.ToolTip), Mode=OneWay}"
-                IsEnabled="{x:Bind IsEnabled, Mode=OneWay}"
-                Style="{StaticResource PlayerButtonStyle}">
-                <FontIcon Glyph="&#xED1F;" MirroredWhenRightToLeft="True" />
-                <Button.KeyboardAccelerators>
-                    <KeyboardAccelerator Key="C" Invoked="ToggleSubtitleKeyboardAccelerator_OnInvoked" />
-                    <KeyboardAccelerator
-                        Key="C"
-                        Invoked="ToggleSubtitleKeyboardAccelerator_OnInvoked"
-                        Modifiers="Control" />
-                    <KeyboardAccelerator
-                        Key="C"
-                        Invoked="ToggleSubtitleKeyboardAccelerator_OnInvoked"
-                        Modifiers="Control,Shift" />
-                </Button.KeyboardAccelerators>
-                <Button.Flyout>
-                    <Flyout
-                        x:Name="AudioSubtitlePickerFlyout"
-                        Closed="{x:Bind AudioTrackSubtitlePicker.ViewModel.OnFlyoutClosed}"
-                        FlyoutPresenterStyle="{StaticResource FlyoutPresenterMenuFlyoutStyle}"
-                        Opening="{x:Bind AudioTrackSubtitlePicker.ViewModel.OnFlyoutOpening}"
-                        ShouldConstrainToRootBounds="False">
-                        <controls:CompositeTrackPicker x:Name="AudioTrackSubtitlePicker" IsAccessKeyScope="True" />
-                    </Flyout>
-                </Button.Flyout>
-            </Button>
+            <Border Visibility="{x:Bind ViewModel.ShowAudioAndCaptionButton, Mode=OneWay}">
+                <Button
+                    x:Name="AudioAndCaptionButton"
+                    Margin="0,0,4,0"
+                    extensions:AcceleratorService.ToolTip="{x:Bind strings:Resources.AudioAndCaption}"
+                    AccessKey="{x:Bind strings:KeyboardResources.PlayerAudioAndCaptionsKey}"
+                    AutomationProperties.Name="{x:Bind AudioAndCaptionButton.(extensions:AcceleratorService.ToolTip), Mode=OneWay}"
+                    IsEnabled="{x:Bind IsEnabled, Mode=OneWay}"
+                    Style="{StaticResource PlayerButtonStyle}">
+                    <FontIcon Glyph="&#xED1F;" MirroredWhenRightToLeft="True" />
+                    <Button.KeyboardAccelerators>
+                        <KeyboardAccelerator Key="C" Invoked="ToggleSubtitleKeyboardAccelerator_OnInvoked" />
+                        <KeyboardAccelerator
+                            Key="C"
+                            Invoked="ToggleSubtitleKeyboardAccelerator_OnInvoked"
+                            Modifiers="Control" />
+                        <KeyboardAccelerator
+                            Key="C"
+                            Invoked="ToggleSubtitleKeyboardAccelerator_OnInvoked"
+                            Modifiers="Control,Shift" />
+                    </Button.KeyboardAccelerators>
+                    <Button.Flyout>
+                        <Flyout
+                            x:Name="AudioSubtitlePickerFlyout"
+                            Closed="{x:Bind AudioTrackSubtitlePicker.ViewModel.OnFlyoutClosed}"
+                            FlyoutPresenterStyle="{StaticResource FlyoutPresenterMenuFlyoutStyle}"
+                            Opening="{x:Bind AudioTrackSubtitlePicker.ViewModel.OnFlyoutOpening}"
+                            ShouldConstrainToRootBounds="False">
+                            <controls:CompositeTrackPicker x:Name="AudioTrackSubtitlePicker" IsAccessKeyScope="True" />
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+            </Border>
+            <!--  Open files  -->
+            <Border Visibility="{x:Bind ViewModel.ShowOpenFilesButton, Mode=OneWay}">
+                <Button
+                    x:Name="OpenFilesButton"
+                    Margin="0,0,4,0"
+                    AutomationProperties.Name="{x:Bind strings:Resources.OpenFiles}"
+                    Command="{x:Bind Common.OpenFilesCommand}"
+                    Style="{StaticResource PlayerButtonStyle}"
+                    ToolTipService.ToolTip="{x:Bind strings:Resources.OpenFiles}">
+                    <FontIcon FontFamily="{StaticResource ScreenboxSymbolThemeFontFamily}" Glyph="{StaticResource FolderOpenGlyph}" />
+                </Button>
+            </Border>
+            <!--  Add to playlist  -->
+            <Border Visibility="{x:Bind ViewModel.ShowAddToPlaylistButton, Mode=OneWay}">
+                <Button
+                    x:Name="AddToPlaylistButton"
+                    Margin="0,0,4,0"
+                    AutomationProperties.Name="{x:Bind strings:Resources.AddToPlaylist}"
+                    IsEnabled="{x:Bind ViewModel.HasActiveItem, Mode=OneWay}"
+                    Style="{StaticResource PlayerButtonStyle}"
+                    ToolTipService.ToolTip="{x:Bind strings:Resources.AddToPlaylist}">
+                    <FontIcon FontFamily="{StaticResource ScreenboxSymbolThemeFontFamily}" Glyph="{StaticResource PlaylistAddGlyph}" />
+                    <Button.Flyout>
+                        <MenuFlyout>
+                            <interactivity:Interaction.Behaviors>
+                                <behaviors:AddToPlaylistFlyoutBehavior DataContext="{x:Bind ViewModel.PlayQueue.CurrentItem, Mode=OneWay}" />
+                            </interactivity:Interaction.Behaviors>
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+            </Border>
+            <!--  Open with  -->
+            <Border Visibility="{x:Bind ViewModel.ShowOpenWithButton, Mode=OneWay}">
+                <Button
+                    x:Name="OpenWithButton"
+                    Margin="0,0,4,0"
+                    AutomationProperties.Name="{x:Bind strings:Resources.OpenWith}"
+                    Command="{StaticResource OpenWithCommand}"
+                    CommandParameter="{x:Bind ViewModel.PlayQueue.CurrentItem.Media, Mode=OneWay, FallbackValue={x:Null}}"
+                    IsEnabled="{x:Bind ViewModel.HasActiveItem, Mode=OneWay}"
+                    Style="{StaticResource PlayerButtonStyle}"
+                    ToolTipService.ToolTip="{x:Bind strings:Resources.OpenWith}">
+                    <FontIcon Glyph="&#xE7AC;" MirroredWhenRightToLeft="True" />
+                </Button>
+            </Border>
+            <!--  Open in File Explorer  -->
+            <Border Visibility="{x:Bind ViewModel.ShowOpenInExplorerButton, Mode=OneWay}">
+                <Button
+                    x:Name="OpenInFileExplorerButton"
+                    Margin="0,0,4,0"
+                    AutomationProperties.Name="{x:Bind strings:Resources.OpenInFileExplorer}"
+                    Command="{StaticResource OpenInFileExplorerCommand}"
+                    CommandParameter="{x:Bind ViewModel.PlayQueue.CurrentItem.Media, Mode=OneWay, FallbackValue={x:Null}}"
+                    IsEnabled="{x:Bind ViewModel.HasActiveItem, Mode=OneWay}"
+                    Style="{StaticResource PlayerButtonStyle}"
+                    ToolTipService.ToolTip="{x:Bind strings:Resources.OpenInFileExplorer}"
+                    Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                    <FontIcon Glyph="&#xEC50;" />
+                </Button>
+            </Border>
+            <!--  Properties  -->
+            <Border Visibility="{x:Bind ViewModel.ShowPropertiesButton, Mode=OneWay}">
+                <Button
+                    x:Name="PropertiesButton"
+                    Margin="0,0,4,0"
+                    AutomationProperties.Name="{x:Bind strings:Resources.Properties}"
+                    Command="{StaticResource ShowPropertiesCommand}"
+                    CommandParameter="{x:Bind ViewModel.PlayQueue.CurrentItem.Media, Mode=OneWay, FallbackValue={x:Null}}"
+                    IsEnabled="{x:Bind ViewModel.HasActiveItem, Mode=OneWay}"
+                    Style="{StaticResource PlayerButtonStyle}"
+                    ToolTipService.ToolTip="{x:Bind strings:Resources.Properties}">
+                    <FontIcon Glyph="&#xE946;" />
+                </Button>
+            </Border>
+            <!--  Playback speed  -->
+            <Border Visibility="{x:Bind ViewModel.ShowPlaybackSpeedButton, Mode=OneWay}">
+                <Button
+                    x:Name="PlaybackSpeedButton"
+                    Margin="0,0,4,0"
+                    AutomationProperties.Name="{x:Bind strings:Resources.PlaybackSpeed}"
+                    Flyout="{StaticResource CustomPlaybackSpeedFlyout}"
+                    IsEnabled="{x:Bind IsEnabled, Mode=OneWay}"
+                    Style="{StaticResource PlayerButtonStyle}"
+                    ToolTipService.ToolTip="{x:Bind strings:Resources.PlaybackSpeed}">
+                    <FontIcon FontFamily="{StaticResource ScreenboxSymbolThemeFontFamily}" Glyph="{x:Bind converters:GlyphConverter.ToSpeedGlyph(PlaybackSession.PlaybackRate), Mode=OneWay}" />
+                </Button>
+            </Border>
+            <!--  Save current frame  -->
+            <Border Visibility="{x:Bind ViewModel.ShowSaveFrameButton, Mode=OneWay}">
+                <Button
+                    x:Name="SaveSnapshotButton"
+                    Margin="0,0,4,0"
+                    AutomationProperties.Name="{x:Bind strings:Resources.SaveCurrentFrame}"
+                    Command="{x:Bind ViewModel.SaveSnapshotCommand}"
+                    Style="{StaticResource PlayerButtonStyle}"
+                    ToolTipService.ToolTip="{x:Bind strings:Resources.SaveCurrentFrame}"
+                    Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                    <FontIcon FontFamily="{StaticResource ScreenboxSymbolThemeFontFamily}" Glyph="{StaticResource ImageExportGlyph}" />
+                </Button>
+            </Border>
+            <!--  Cast  -->
+            <Border Visibility="{x:Bind ViewModel.ShowCastButton, Mode=OneWay}">
+                <Button
+                    x:Name="CastButton"
+                    Margin="0,0,4,0"
+                    AutomationProperties.Name="{x:Bind strings:Resources.Cast}"
+                    Click="CastButton_OnClick"
+                    IsEnabled="{x:Bind IsCastButtonEnabled(ViewModel.HasActiveItem), Mode=OneWay}"
+                    Style="{StaticResource PlayerButtonStyle}"
+                    ToolTipService.ToolTip="{x:Bind strings:Resources.Cast}">
+                    <FontIcon Glyph="&#xEC15;" MirroredWhenRightToLeft="True" />
+                </Button>
+            </Border>
+            <!--  Aspect ratio  -->
+            <Border Visibility="{x:Bind ViewModel.ShowAspectRatioButton, Mode=OneWay}">
+                <Button
+                    x:Name="AspectRatioButton"
+                    Margin="0,0,4,0"
+                    AutomationProperties.Name="{x:Bind strings:Resources.AspectRatio}"
+                    IsEnabled="{x:Bind ViewModel.HasVideo, Mode=OneWay}"
+                    Style="{StaticResource PlayerButtonStyle}"
+                    ToolTipService.ToolTip="{x:Bind strings:Resources.AspectRatio}">
+                    <FontIcon Glyph="&#xE799;" />
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="AspectRatioFlyout">
+                            <muxc:RadioMenuFlyoutItem
+                                Command="{x:Bind ViewModel.SetAspectRatioCommand}"
+                                CommandParameter="Fit"
+                                GroupName="ToolbarAspectRatioGroup"
+                                IsChecked="True"
+                                Tag="0:0"
+                                Text="{x:Bind strings:Resources.Fit}" />
+                            <muxc:RadioMenuFlyoutItem
+                                Command="{x:Bind ViewModel.SetAspectRatioCommand}"
+                                CommandParameter="Fill"
+                                GroupName="ToolbarAspectRatioGroup"
+                                Text="{x:Bind strings:Resources.Fill}" />
+                            <MenuFlyoutSeparator />
+                            <muxc:RadioMenuFlyoutItem
+                                Command="{x:Bind ViewModel.SetAspectRatioCommand}"
+                                CommandParameter="16:9"
+                                GroupName="ToolbarAspectRatioGroup"
+                                Tag="16:9"
+                                Text="16:9" />
+                            <muxc:RadioMenuFlyoutItem
+                                Command="{x:Bind ViewModel.SetAspectRatioCommand}"
+                                CommandParameter="4:3"
+                                GroupName="ToolbarAspectRatioGroup"
+                                Tag="4:3"
+                                Text="4:3" />
+                            <muxc:RadioMenuFlyoutItem
+                                Command="{x:Bind ViewModel.SetAspectRatioCommand}"
+                                CommandParameter="21:9"
+                                GroupName="ToolbarAspectRatioGroup"
+                                Tag="21:9"
+                                Text="21:9" />
+                            <muxc:RadioMenuFlyoutItem
+                                Command="{x:Bind ViewModel.SetAspectRatioCommand}"
+                                CommandParameter="1.85:1"
+                                GroupName="ToolbarAspectRatioGroup"
+                                Tag="1.85:1"
+                                Text="1.85:1" />
+                            <muxc:RadioMenuFlyoutItem
+                                Command="{x:Bind ViewModel.SetAspectRatioCommand}"
+                                CommandParameter="1:1"
+                                GroupName="ToolbarAspectRatioGroup"
+                                Tag="1:1"
+                                Text="1:1" />
+                            <muxc:RadioMenuFlyoutItem
+                                x:Name="CustomAspectRatioToolbarMenuItem"
+                                Click="CustomAspectRatioToolbarMenuItem_OnClick"
+                                GroupName="ToolbarAspectRatioGroup"
+                                Text="{x:Bind strings:Resources.Custom}" />
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+            </Border>
+            <!--  Scroll to zoom  -->
+            <Border Visibility="{x:Bind ViewModel.ShowZoomModeButton, Mode=OneWay}">
+                <ToggleButton
+                    x:Name="ZoomModeToggleButton"
+                    Margin="0,0,4,0"
+                    AutomationProperties.Name="{x:Bind strings:Resources.ZoomModeToggle(ViewModel.IsScrollToZoomEnabled), Mode=OneWay}"
+                    IsChecked="{x:Bind ViewModel.IsScrollToZoomEnabled, Mode=TwoWay}"
+                    IsEnabled="{x:Bind IsEnabled, Mode=OneWay}"
+                    Style="{StaticResource PlayerToggleButtonStyle}"
+                    ToolTipService.ToolTip="{x:Bind strings:Resources.ZoomModeToggle(ViewModel.IsScrollToZoomEnabled), Mode=OneWay}"
+                    Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                    <FontIcon Glyph="&#xE8A3;" />
+                </ToggleButton>
+            </Border>
             <!--  Compact overlay  -->
-            <Button
-                x:Name="CompactOverlayButton"
-                Margin="0,0,4,0"
-                extensions:AcceleratorService.ToolTip="{x:Bind strings:Resources.CompactOverlayToggle(ViewModel.IsPinned), Mode=OneWay}"
-                AccessKey="{x:Bind strings:KeyboardResources.PlayerCompactOverlayKey}"
-                AutomationProperties.Name="{x:Bind CompactOverlayButton.(extensions:AcceleratorService.ToolTip), Mode=OneWay}"
-                Command="{x:Bind ViewModel.TogglePinCommand}"
-                Style="{StaticResource PlayerButtonStyle}"
-                Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
-                <FontIcon x:Name="CompactOverlayButtonIcon" Glyph="&#xE718;" />
-                <Button.KeyboardAccelerators>
-                    <KeyboardAccelerator Key="M" Modifiers="Control" />
-                </Button.KeyboardAccelerators>
-            </Button>
+            <Border Visibility="{x:Bind ViewModel.ShowPinButton, Mode=OneWay}">
+                <Button
+                    x:Name="CompactOverlayButton"
+                    Margin="0,0,4,0"
+                    extensions:AcceleratorService.ToolTip="{x:Bind strings:Resources.CompactOverlayToggle(ViewModel.IsPinned), Mode=OneWay}"
+                    AccessKey="{x:Bind strings:KeyboardResources.PlayerCompactOverlayKey}"
+                    AutomationProperties.Name="{x:Bind CompactOverlayButton.(extensions:AcceleratorService.ToolTip), Mode=OneWay}"
+                    Command="{x:Bind ViewModel.TogglePinCommand}"
+                    Style="{StaticResource PlayerButtonStyle}"
+                    Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                    <FontIcon x:Name="CompactOverlayButtonIcon" Glyph="&#xE718;" />
+                    <Button.KeyboardAccelerators>
+                        <KeyboardAccelerator Key="M" Modifiers="Control" />
+                    </Button.KeyboardAccelerators>
+                </Button>
+            </Border>
             <!--  Fullscreen  -->
-            <Button
-                x:Name="FullscreenButton"
-                Margin="0,0,4,0"
-                extensions:AcceleratorService.ToolTip="{x:Bind strings:Resources.FullscreenToggle(ViewModel.IsFullscreen), Mode=OneWay}"
-                AccessKey="{x:Bind strings:KeyboardResources.PlayerFullscreenKey}"
-                AutomationProperties.Name="{x:Bind FullscreenButton.(extensions:AcceleratorService.ToolTip), Mode=OneWay}"
-                Command="{x:Bind ViewModel.ToggleFullscreenCommand}"
-                Style="{StaticResource PlayerButtonStyle}"
-                Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
-                <FontIcon
-                    x:Name="FullscreenButtonIcon"
-                    Glyph="&#xE740;"
-                    MirroredWhenRightToLeft="True" />
-                <Button.KeyboardAccelerators>
-                    <KeyboardAccelerator Key="F" />
-                    <KeyboardAccelerator Key="F11" />
-                </Button.KeyboardAccelerators>
-            </Button>
+            <Border Visibility="{x:Bind ViewModel.ShowFullscreenButton, Mode=OneWay}">
+                <Button
+                    x:Name="FullscreenButton"
+                    Margin="0,0,4,0"
+                    extensions:AcceleratorService.ToolTip="{x:Bind strings:Resources.FullscreenToggle(ViewModel.IsFullscreen), Mode=OneWay}"
+                    AccessKey="{x:Bind strings:KeyboardResources.PlayerFullscreenKey}"
+                    AutomationProperties.Name="{x:Bind FullscreenButton.(extensions:AcceleratorService.ToolTip), Mode=OneWay}"
+                    Command="{x:Bind ViewModel.ToggleFullscreenCommand}"
+                    Style="{StaticResource PlayerButtonStyle}"
+                    Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                    <FontIcon
+                        x:Name="FullscreenButtonIcon"
+                        Glyph="&#xE740;"
+                        MirroredWhenRightToLeft="True" />
+                    <Button.KeyboardAccelerators>
+                        <KeyboardAccelerator Key="F" />
+                        <KeyboardAccelerator Key="F11" />
+                    </Button.KeyboardAccelerators>
+                </Button>
+            </Border>
             <!--  More  -->
             <Button
                 x:Name="MoreButton"
@@ -666,6 +867,16 @@
                         <Setter Target="VolumeButton.Visibility" Value="Collapsed" />
                         <Setter Target="VolumeControl.Visibility" Value="Collapsed" />
                         <Setter Target="AudioAndCaptionButton.Visibility" Value="Collapsed" />
+                        <Setter Target="OpenFilesButton.Visibility" Value="Collapsed" />
+                        <Setter Target="AddToPlaylistButton.Visibility" Value="Collapsed" />
+                        <Setter Target="OpenWithButton.Visibility" Value="Collapsed" />
+                        <Setter Target="OpenInFileExplorerButton.Visibility" Value="Collapsed" />
+                        <Setter Target="PropertiesButton.Visibility" Value="Collapsed" />
+                        <Setter Target="PlaybackSpeedButton.Visibility" Value="Collapsed" />
+                        <Setter Target="SaveSnapshotButton.Visibility" Value="Collapsed" />
+                        <Setter Target="CastButton.Visibility" Value="Collapsed" />
+                        <Setter Target="AspectRatioButton.Visibility" Value="Collapsed" />
+                        <Setter Target="ZoomModeToggleButton.Visibility" Value="Collapsed" />
                         <Setter Target="FullscreenButton.Visibility" Value="Collapsed" />
                     </VisualState.Setters>
                 </VisualState>
@@ -719,6 +930,16 @@
                         <Setter Target="ShuffleButton.Style" Value="{StaticResource SmallPlayerToggleButtonStyle}" />
                         <Setter Target="RepeatButton.Style" Value="{StaticResource SmallPlayerToggleButtonStyle}" />
                         <Setter Target="AudioAndCaptionButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />
+                        <Setter Target="OpenFilesButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />
+                        <Setter Target="AddToPlaylistButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />
+                        <Setter Target="OpenWithButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />
+                        <Setter Target="OpenInFileExplorerButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />
+                        <Setter Target="PropertiesButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />
+                        <Setter Target="PlaybackSpeedButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />
+                        <Setter Target="SaveSnapshotButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />
+                        <Setter Target="CastButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />
+                        <Setter Target="AspectRatioButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />
+                        <Setter Target="ZoomModeToggleButton.Style" Value="{StaticResource SmallPlayerToggleButtonStyle}" />
                         <Setter Target="CompactOverlayButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />
                         <Setter Target="FullscreenButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />
                         <Setter Target="MoreButton.Style" Value="{StaticResource SmallPlayerButtonStyle}" />

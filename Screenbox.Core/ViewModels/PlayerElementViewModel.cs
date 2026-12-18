@@ -59,6 +59,12 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
 
     public bool IsHolding { get; private set; }
 
+    /// <summary>
+    /// Gets a value indicating whether plain vertical mouse wheel scrolling zooms the video
+    /// (while holding <c>Ctrl</c> adjusts volume instead).
+    /// </summary>
+    public bool IsScrollToZoomEnabled => _playerSettings.ScrollToZoom;
+
     private readonly PlayerContext _playerContext;
     private readonly IPlayerService _playerService;
     private readonly ISystemMediaTransportControlsService _transportControlsService;

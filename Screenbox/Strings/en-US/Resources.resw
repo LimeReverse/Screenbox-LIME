@@ -1200,5 +1200,32 @@
   <data name="Dark" xml:space="preserve">
     <value>Dark</value>
   </data>
+  <data name="ZoomModeToggle_Variant0" xml:space="preserve">
+    <value>Scroll to zoom: Off</value>
+  </data>
+  <data name="ZoomModeToggle_Variant1" xml:space="preserve">
+    <value>Scroll to zoom: On</value>
+  </data>
+  <data name="SettingsCustomizePlayerControlsHeader" xml:space="preserve">
+    <value>Customize player controls</value>
+  </data>
+  <data name="SettingsCustomizePlayerControlsDescription" xml:space="preserve">
+    <value>Choose which buttons appear in the player control bar</value>
+  </data>
+  <data name="Shuffle" xml:space="preserve">
+    <value>Shuffle</value>
+  </data>
+  <data name="Repeat" xml:space="preserve">
+    <value>Repeat</value>
+  </data>
+  <data name="ScrollToZoom" xml:space="preserve">
+    <value>Scroll to zoom</value>
+  </data>
+  <data name="PinOnTop" xml:space="preserve">
+    <value>Pin on top</value>
+  </data>
+  <data name="Fullscreen" xml:space="preserve">
+    <value>Fullscreen</value>
+  </data>
 </root>
 
