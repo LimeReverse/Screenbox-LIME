@@ -27,6 +27,10 @@ public partial class VideoView : SwapChainPanel
     // and cannot exceed this limit.
     private const int MaxTextureDimension = 16384;
 
+    // Upper cap for native-resolution swap chain oversampling so zooming in small/pinned
+    // windows stays crisp up to 4K without unbounded VRAM allocation on 8K+ streams.
+    private const int MaxOversampledDimension = 3840;
+
     private ID3D11Device? _d3d11Device;
     private ID3D11DeviceContext? _d3d11Context;
     private IDXGISwapChain1? _swapChain;
@@ -34,10 +38,14 @@ public partial class VideoView : SwapChainPanel
 
     private bool _loaded;
     private bool _isRecreating;
+    private uint _naturalVideoWidth;
+    private uint _naturalVideoHeight;
     private double _lastBaseScaleX = 1.0;
     private double _lastBaseScaleY = 1.0;
-    private double _lastAppliedMatrixScaleX;
-    private double _lastAppliedMatrixScaleY;
+    private int _lastAppliedSwapChainWidth;
+    private int _lastAppliedSwapChainHeight;
+    private float _lastAppliedMatrixM11;
+    private float _lastAppliedMatrixM22;
     private static readonly Guid SWAPCHAIN_WIDTH = new("f1b59347-1643-411a-ad6b-c780177a06b6");
     private static readonly Guid SWAPCHAIN_HEIGHT = new("6ea976a0-9d60-4bb7-a5a9-7dd1187fc9bd");
 
@@ -79,6 +87,7 @@ public partial class VideoView : SwapChainPanel
             if (_loaded)
             {
                 TryExecuteUpdate(UpdateSize);
+                TryExecuteUpdate(UpdateScale);
             }
             else
             {
@@ -89,6 +98,7 @@ public partial class VideoView : SwapChainPanel
         {
             if (_loaded)
             {
+                TryExecuteUpdate(UpdateSize);
                 TryExecuteUpdate(UpdateScale);
             }
             else
@@ -140,6 +150,29 @@ public partial class VideoView : SwapChainPanel
         SetViewportTransform(1.0, 0.0, 0.0);
     }
 
+    /// <summary>
+    /// Updates the natural video dimensions so the DXGI swap chain maintains a native-resolution
+    /// floor (capped at <c>3840</c>px) for crisp zoom in small or pinned windows.
+    /// </summary>
+    /// <param name="width">The natural video width in pixels, or <c>0</c> when no video is active.</param>
+    /// <param name="height">The natural video height in pixels, or <c>0</c> when no video is active.</param>
+    public void SetNaturalVideoSize(uint width, uint height)
+    {
+        if (_naturalVideoWidth == width && _naturalVideoHeight == height)
+        {
+            return;
+        }
+
+        _naturalVideoWidth = width;
+        _naturalVideoHeight = height;
+
+        if (_loaded)
+        {
+            TryExecuteUpdate(UpdateSize);
+            TryExecuteUpdate(UpdateScale);
+        }
+    }
+
     private void ApplyViewportTransform()
     {
         CenterPoint = Vector3.Zero;
@@ -181,8 +214,8 @@ public partial class VideoView : SwapChainPanel
     {
         if (_loaded)
         {
-            TryExecuteUpdate(UpdateScale);
             TryExecuteUpdate(UpdateSize);
+            TryExecuteUpdate(UpdateScale);
         }
     }
 
@@ -219,15 +252,13 @@ public partial class VideoView : SwapChainPanel
 
     private void CreateSwapChain()
     {
-        if (!double.IsFinite(ActualWidth) || !double.IsFinite(ActualHeight) ||
-            ActualWidth <= 0 || ActualHeight <= 0 ||
-            !TryGetBaseCompositionScale(out double scaleX, out double scaleY))
+        if (!TryGetTargetSwapChainSize(out int targetWidth, out int targetHeight))
         {
             return;
         }
 
-        uint width = (uint)Math.Clamp(Math.Round(ActualWidth * scaleX), 1.0, MaxTextureDimension);
-        uint height = (uint)Math.Clamp(Math.Round(ActualHeight * scaleY), 1.0, MaxTextureDimension);
+        uint width = (uint)targetWidth;
+        uint height = (uint)targetHeight;
 
         DestroySwapChain();
 
@@ -313,18 +344,20 @@ public partial class VideoView : SwapChainPanel
             return;
         }
 
-        if (!double.IsFinite(ActualWidth) || !double.IsFinite(ActualHeight) ||
-            ActualWidth <= 0 || ActualHeight <= 0 ||
-            !TryGetBaseCompositionScale(out double scaleX, out double scaleY))
+        if (!TryGetTargetSwapChainSize(out int w, out int h))
         {
             return;
         }
 
-        int w = (int)Math.Clamp(Math.Round(ActualWidth * scaleX), 1.0, MaxTextureDimension);
-        int h = (int)Math.Clamp(Math.Round(ActualHeight * scaleY), 1.0, MaxTextureDimension);
+        if (w == _lastAppliedSwapChainWidth && h == _lastAppliedSwapChainHeight)
+        {
+            return;
+        }
 
         _swapChain.SetPrivateData(SWAPCHAIN_WIDTH, sizeof(int), new IntPtr(&w));
         _swapChain.SetPrivateData(SWAPCHAIN_HEIGHT, sizeof(int), new IntPtr(&h));
+        _lastAppliedSwapChainWidth = w;
+        _lastAppliedSwapChainHeight = h;
     }
 
     private void UpdateScale()
@@ -334,13 +367,20 @@ public partial class VideoView : SwapChainPanel
             return;
         }
 
-        if (!TryGetBaseCompositionScale(out double scaleX, out double scaleY))
+        if (!TryGetTargetSwapChainSize(out int width, out int height))
         {
             return;
         }
 
-        if (Math.Abs(scaleX - _lastAppliedMatrixScaleX) < 1e-4 &&
-            Math.Abs(scaleY - _lastAppliedMatrixScaleY) < 1e-4)
+        float m11 = (float)(ActualWidth / width);
+        float m22 = (float)(ActualHeight / height);
+        if (!float.IsFinite(m11) || !float.IsFinite(m22) || m11 <= 0.0f || m22 <= 0.0f)
+        {
+            return;
+        }
+
+        if (Math.Abs(m11 - _lastAppliedMatrixM11) < 1e-5f &&
+            Math.Abs(m22 - _lastAppliedMatrixM22) < 1e-5f)
         {
             return;
         }
@@ -349,14 +389,44 @@ public partial class VideoView : SwapChainPanel
         if (swapChain2 is not null)
         {
             var matrix = new Matrix3x2(
-                1.0f / (float)scaleX, 0.0f,
-                0.0f, 1.0f / (float)scaleY,
+                m11, 0.0f,
+                0.0f, m22,
                 0.0f, 0.0f
             );
             swapChain2.MatrixTransform = matrix;
-            _lastAppliedMatrixScaleX = scaleX;
-            _lastAppliedMatrixScaleY = scaleY;
+            _lastAppliedMatrixM11 = m11;
+            _lastAppliedMatrixM22 = m22;
         }
+    }
+
+    private bool TryGetTargetSwapChainSize(out int width, out int height)
+    {
+        if (!double.IsFinite(ActualWidth) || !double.IsFinite(ActualHeight) ||
+            ActualWidth <= 0 || ActualHeight <= 0 ||
+            !TryGetBaseCompositionScale(out double baseScaleX, out double baseScaleY))
+        {
+            width = 0;
+            height = 0;
+            return false;
+        }
+
+        double baseW = ActualWidth * baseScaleX;
+        double baseH = ActualHeight * baseScaleY;
+        double oversample = 1.0;
+
+        if (_naturalVideoWidth > 0 && _naturalVideoHeight > 0 && baseW > 0 && baseH > 0)
+        {
+            double neededScale = Math.Max(_naturalVideoWidth / baseW, _naturalVideoHeight / baseH);
+            double maxAllowedScale = Math.Min(MaxOversampledDimension / baseW, MaxOversampledDimension / baseH);
+            if (neededScale > 1.0 && maxAllowedScale > 1.0)
+            {
+                oversample = Math.Min(neededScale, maxAllowedScale);
+            }
+        }
+
+        width = (int)Math.Clamp(Math.Round(baseW * oversample), 1.0, MaxTextureDimension);
+        height = (int)Math.Clamp(Math.Round(baseH * oversample), 1.0, MaxTextureDimension);
+        return true;
     }
 
     private bool TryGetBaseCompositionScale(out double scaleX, out double scaleY)
@@ -438,8 +508,10 @@ public partial class VideoView : SwapChainPanel
         _d3d11Context = null;
         _d3d11Device = null;
         _loaded = false;
-        _lastAppliedMatrixScaleX = 0;
-        _lastAppliedMatrixScaleY = 0;
+        _lastAppliedSwapChainWidth = 0;
+        _lastAppliedSwapChainHeight = 0;
+        _lastAppliedMatrixM11 = 0.0f;
+        _lastAppliedMatrixM22 = 0.0f;
     }
 
     private static bool IsGraphicsException(Exception ex)

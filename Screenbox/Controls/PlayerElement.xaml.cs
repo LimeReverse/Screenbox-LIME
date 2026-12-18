@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.DependencyInjection;
@@ -43,6 +44,7 @@ public sealed partial class PlayerElement : UserControl,
     private const double MiddleClickDragThreshold = 3.0;
     private const double ZoomSnapToMinThreshold = 1.005;
     private static readonly TimeSpan ZoomIndicatorDuration = TimeSpan.FromMilliseconds(1200);
+    private static readonly long MiddleTapSuppressionTicks = (long)(Stopwatch.Frequency * 0.25);
 
     private readonly DispatcherQueue _dispatcherQueue;
     private readonly DispatcherQueueTimer _zoomIndicatorTimer;
@@ -53,8 +55,8 @@ public sealed partial class PlayerElement : UserControl,
     private uint? _middlePointerId;
     private Point _middlePressPosition;
     private Point _middleLastPosition;
-    private bool _middleCtrlOnPress;
     private bool _middleMovedBeyondThreshold;
+    private long _suppressMiddleTapUntilTicks;
     private Size _viewportSize;
 
     public event RoutedEventHandler? Click;
@@ -77,6 +79,7 @@ public sealed partial class PlayerElement : UserControl,
         _gestureRecognizer.Holding += GestureRecognizer_OnHolding;
         ViewModel.ClearViewRequested += ViewModel_OnResetZoomRequested;
         ViewModel.ResetZoomRequested += ViewModel_OnResetZoomRequested;
+        ViewModel.NaturalVideoSizeChanged += ViewModel_OnNaturalVideoSizeChanged;
 
         WeakReferenceMessenger.Default.Register<LoginDialogRequestMessage>(this);
         WeakReferenceMessenger.Default.Register<QuestionDialogRequestMessage>(this);
@@ -122,8 +125,9 @@ public sealed partial class PlayerElement : UserControl,
         WeakReferenceMessenger.Default.UnregisterAll(this);
         ViewModel.ClearViewRequested -= ViewModel_OnResetZoomRequested;
         ViewModel.ResetZoomRequested -= ViewModel_OnResetZoomRequested;
+        ViewModel.NaturalVideoSizeChanged -= ViewModel_OnNaturalVideoSizeChanged;
         _zoomIndicatorTimer.Stop();
-        ClearMiddleButtonState();
+        ClearMiddleButtonState(suppressTap: false);
 
         if (_gestureRecognizer is not null)
         {
@@ -136,6 +140,13 @@ public sealed partial class PlayerElement : UserControl,
     private void ViewModel_OnResetZoomRequested(object? sender, EventArgs e)
     {
         _dispatcherQueue.TryEnqueue(() => ResetZoom(showIndicator: false));
+    }
+
+    private void ViewModel_OnNaturalVideoSizeChanged(object? sender, Size size)
+    {
+        uint width = double.IsFinite(size.Width) && size.Width > 0.0 ? (uint)Math.Round(size.Width) : 0u;
+        uint height = double.IsFinite(size.Height) && size.Height > 0.0 ? (uint)Math.Round(size.Height) : 0u;
+        _dispatcherQueue.TryEnqueue(() => VlcVideoView.SetNaturalVideoSize(width, height));
     }
 
     private void VideoViewportClip_OnSizeChanged(object sender, SizeChangedEventArgs e)
@@ -168,7 +179,13 @@ public sealed partial class PlayerElement : UserControl,
 
     private void VideoViewButton_OnTapped(object sender, TappedRoutedEventArgs e)
     {
-        if (!IsEnabled || _middlePointerId is not null) return;
+        if (_middlePointerId is not null || IsMiddleTapSuppressed())
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (!IsEnabled) return;
         if (_shouldSuppressNextClick)
         {
             _shouldSuppressNextClick = false;
@@ -181,7 +198,13 @@ public sealed partial class PlayerElement : UserControl,
 
     private void VideoViewButton_OnDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (!IsEnabled || _middlePointerId is not null) return;
+        if (_middlePointerId is not null || IsMiddleTapSuppressed())
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (!IsEnabled) return;
         ViewModel.OnClick();
         Click?.Invoke(sender, e);
     }
@@ -204,7 +227,7 @@ public sealed partial class PlayerElement : UserControl,
     {
         if (_middlePointerId == e.Pointer.PointerId)
         {
-            ClearMiddleButtonState();
+            ClearMiddleButtonState(suppressTap: true);
         }
     }
 
@@ -229,7 +252,7 @@ public sealed partial class PlayerElement : UserControl,
                 _middleMovedBeyondThreshold = true;
             }
 
-            if (!_middleCtrlOnPress && VlcVideoView.ZoomFactor > MinZoomFactor)
+            if (VlcVideoView.ZoomFactor > MinZoomFactor)
             {
                 double dx = currentPosition.X - _middleLastPosition.X;
                 double dy = currentPosition.Y - _middleLastPosition.Y;
@@ -272,7 +295,6 @@ public sealed partial class PlayerElement : UserControl,
             _middlePointerId = e.Pointer.PointerId;
             _middlePressPosition = viewportPoint.Position;
             _middleLastPosition = viewportPoint.Position;
-            _middleCtrlOnPress = IsControlKeyDown(e);
             _middleMovedBeyondThreshold = false;
             VideoViewButton.CapturePointer(e.Pointer);
             e.Handled = true;
@@ -284,6 +306,10 @@ public sealed partial class PlayerElement : UserControl,
             e.Handled = true;
             return;
         }
+
+        // Clear any pending middle-click tap suppression so a normal left-click immediately
+        // after a middle-click or middle-drag works on the first click.
+        _suppressMiddleTapUntilTicks = 0;
 
         if (_gestureRecognizer.IsActive)
             CompleteGestureRecognizerGesture();
@@ -307,9 +333,7 @@ public sealed partial class PlayerElement : UserControl,
     {
         if (_middlePointerId == e.Pointer.PointerId)
         {
-            bool shouldReset = IsEnabled &&
-                (_middleCtrlOnPress || IsControlKeyDown(e)) &&
-                !_middleMovedBeyondThreshold;
+            bool shouldReset = IsEnabled && !_middleMovedBeyondThreshold;
             EndMiddleButtonInteraction(e.Pointer);
 
             if (shouldReset)
@@ -371,14 +395,26 @@ public sealed partial class PlayerElement : UserControl,
 
     private void VideoViewButton_ManipulationDelta(object sender, ManipulationDeltaRoutedEventArgs e)
     {
-        if (!IsEnabled || _middlePointerId is not null) return;
+        if (_middlePointerId is not null || IsMiddleTapSuppressed())
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (!IsEnabled) return;
 
         ViewModel.ProcessSlideGesture(e.Delta.Translation, e.Cumulative.Translation);
     }
 
     private void VideoViewButton_OnManipulationCompleted(object sender, ManipulationCompletedRoutedEventArgs e)
     {
-        if (!IsEnabled || _middlePointerId is not null) return;
+        if (_middlePointerId is not null || IsMiddleTapSuppressed())
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (!IsEnabled) return;
 
         ViewModel.ProcessSwipeGesture(e.Cumulative.Translation);
         ViewModel.OnManipulationCompleted();
@@ -480,15 +516,22 @@ public sealed partial class PlayerElement : UserControl,
 
     private void EndMiddleButtonInteraction(Pointer pointer)
     {
-        ClearMiddleButtonState();
+        ClearMiddleButtonState(suppressTap: true);
         VideoViewButton.ReleasePointerCapture(pointer);
     }
 
-    private void ClearMiddleButtonState()
+    private void ClearMiddleButtonState(bool suppressTap)
     {
         _middlePointerId = null;
-        _middleCtrlOnPress = false;
         _middleMovedBeyondThreshold = false;
+        _suppressMiddleTapUntilTicks = suppressTap
+            ? Stopwatch.GetTimestamp() + MiddleTapSuppressionTicks
+            : 0;
+    }
+
+    private bool IsMiddleTapSuppressed()
+    {
+        return _suppressMiddleTapUntilTicks != 0 && Stopwatch.GetTimestamp() <= _suppressMiddleTapUntilTicks;
     }
 
     private static bool IsControlKeyDown(PointerRoutedEventArgs e)
