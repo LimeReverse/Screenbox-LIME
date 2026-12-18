@@ -78,7 +78,6 @@ public sealed partial class PlayerElement : UserControl,
         _gestureRecognizer.Holding += GestureRecognizer_OnHolding;
         ViewModel.ClearViewRequested += ViewModel_OnResetZoomRequested;
         ViewModel.ResetZoomRequested += ViewModel_OnResetZoomRequested;
-        ViewModel.NaturalVideoSizeChanged += ViewModel_OnNaturalVideoSizeChanged;
 
         WeakReferenceMessenger.Default.Register<LoginDialogRequestMessage>(this);
         WeakReferenceMessenger.Default.Register<QuestionDialogRequestMessage>(this);
@@ -125,7 +124,6 @@ public sealed partial class PlayerElement : UserControl,
         WeakReferenceMessenger.Default.UnregisterAll(this);
         ViewModel.ClearViewRequested -= ViewModel_OnResetZoomRequested;
         ViewModel.ResetZoomRequested -= ViewModel_OnResetZoomRequested;
-        ViewModel.NaturalVideoSizeChanged -= ViewModel_OnNaturalVideoSizeChanged;
         _zoomIndicatorTimer.Stop();
         ClearMiddleButtonState(suppressTap: false);
 
@@ -140,13 +138,6 @@ public sealed partial class PlayerElement : UserControl,
     private void ViewModel_OnResetZoomRequested(object? sender, EventArgs e)
     {
         _dispatcherQueue.TryEnqueue(() => ResetZoom(showIndicator: false));
-    }
-
-    private void ViewModel_OnNaturalVideoSizeChanged(object? sender, Size size)
-    {
-        uint width = double.IsFinite(size.Width) && size.Width > 0.0 ? (uint)Math.Round(size.Width) : 0u;
-        uint height = double.IsFinite(size.Height) && size.Height > 0.0 ? (uint)Math.Round(size.Height) : 0u;
-        _dispatcherQueue.TryEnqueue(() => VlcVideoView.SetNaturalVideoSize(width, height));
     }
 
     private void VideoViewportClip_OnSizeChanged(object sender, SizeChangedEventArgs e)

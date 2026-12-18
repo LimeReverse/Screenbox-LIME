@@ -7,7 +7,6 @@ using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
 using Windows.Graphics.Display;
-using Windows.System;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 
@@ -28,28 +27,19 @@ public partial class VideoView : SwapChainPanel
     // and cannot exceed this limit.
     private const int MaxTextureDimension = 16384;
 
-    // Upper cap for native-resolution swap chain oversampling so zooming in small/pinned
-    // windows stays crisp up to 4K without unbounded VRAM allocation on 8K+ streams.
-    private const int MaxOversampledDimension = 3840;
-    private static readonly TimeSpan OversampleDebounceDelay = TimeSpan.FromMilliseconds(180);
-
     private ID3D11Device? _d3d11Device;
     private ID3D11DeviceContext? _d3d11Context;
     private IDXGISwapChain1? _swapChain;
     private DisplayInformation? _displayInformation;
-    private DispatcherQueueTimer? _oversampleTimer;
 
     private bool _loaded;
     private bool _isRecreating;
-    private bool _isOversampleActive;
-    private uint _naturalVideoWidth;
-    private uint _naturalVideoHeight;
     private double _lastBaseScaleX = 1.0;
     private double _lastBaseScaleY = 1.0;
     private int _lastAppliedSwapChainWidth;
     private int _lastAppliedSwapChainHeight;
-    private float _lastAppliedMatrixM11;
-    private float _lastAppliedMatrixM22;
+    private double _lastAppliedMatrixScaleX;
+    private double _lastAppliedMatrixScaleY;
     private static readonly Guid SWAPCHAIN_WIDTH = new("f1b59347-1643-411a-ad6b-c780177a06b6");
     private static readonly Guid SWAPCHAIN_HEIGHT = new("6ea976a0-9d60-4bb7-a5a9-7dd1187fc9bd");
 
@@ -90,23 +80,7 @@ public partial class VideoView : SwapChainPanel
         {
             if (_loaded)
             {
-                if (_isOversampleActive)
-                {
-                    // Drop back to standard 1x swap chain sizing during active window resize so
-                    // MatrixTransform stays constant (1/baseScale) and never races LibVLC ResizeBuffers.
-                    _isOversampleActive = false;
-                    TryExecuteUpdate(UpdateSize);
-                    TryExecuteUpdate(UpdateScale);
-                }
-                else
-                {
-                    TryExecuteUpdate(UpdateSize);
-                }
-
-                if (ZoomFactor > 1.0)
-                {
-                    ScheduleOversampleRefresh();
-                }
+                TryExecuteUpdate(UpdateSize);
             }
             else
             {
@@ -117,8 +91,8 @@ public partial class VideoView : SwapChainPanel
         {
             if (_loaded)
             {
-                TryExecuteUpdate(UpdateSize);
                 TryExecuteUpdate(UpdateScale);
+                TryExecuteUpdate(UpdateSize);
             }
             else
             {
@@ -127,8 +101,6 @@ public partial class VideoView : SwapChainPanel
         };
         Unloaded += (s, e) =>
         {
-            DisposeOversampleTimer();
-            _isOversampleActive = false;
             DetachDisplayInformation();
             DestroySwapChain();
         };
@@ -161,27 +133,6 @@ public partial class VideoView : SwapChainPanel
         }
 
         ApplyViewportTransform();
-
-        if (ZoomFactor > 1.0)
-        {
-            if (!_isOversampleActive)
-            {
-                ScheduleOversampleRefresh();
-            }
-        }
-        else
-        {
-            StopOversampleTimer();
-            if (_isOversampleActive)
-            {
-                _isOversampleActive = false;
-                if (_loaded)
-                {
-                    TryExecuteUpdate(UpdateSize);
-                    TryExecuteUpdate(UpdateScale);
-                }
-            }
-        }
     }
 
     /// <summary>
@@ -190,97 +141,6 @@ public partial class VideoView : SwapChainPanel
     public void ResetViewportTransform()
     {
         SetViewportTransform(1.0, 0.0, 0.0);
-    }
-
-    /// <summary>
-    /// Updates the natural video dimensions so the DXGI swap chain can maintain a native-resolution
-    /// floor (capped at <c>3840</c>px) when zoomed in small or pinned windows.
-    /// </summary>
-    /// <param name="width">The natural video width in pixels, or <c>0</c> when no video is active.</param>
-    /// <param name="height">The natural video height in pixels, or <c>0</c> when no video is active.</param>
-    public void SetNaturalVideoSize(uint width, uint height)
-    {
-        if (_naturalVideoWidth == width && _naturalVideoHeight == height)
-        {
-            return;
-        }
-
-        _naturalVideoWidth = width;
-        _naturalVideoHeight = height;
-
-        if (!_loaded)
-        {
-            return;
-        }
-
-        if (width == 0 || height == 0)
-        {
-            StopOversampleTimer();
-            if (_isOversampleActive)
-            {
-                _isOversampleActive = false;
-                TryExecuteUpdate(UpdateSize);
-                TryExecuteUpdate(UpdateScale);
-            }
-        }
-        else if (ZoomFactor > 1.0)
-        {
-            ScheduleOversampleRefresh();
-        }
-    }
-
-    private void ScheduleOversampleRefresh()
-    {
-        if (!_loaded || ZoomFactor <= 1.0 || _naturalVideoWidth == 0 || _naturalVideoHeight == 0)
-        {
-            return;
-        }
-
-        if (_oversampleTimer is null)
-        {
-            DispatcherQueue? queue = DispatcherQueue.GetForCurrentThread();
-            if (queue is null)
-            {
-                return;
-            }
-
-            _oversampleTimer = queue.CreateTimer();
-            _oversampleTimer.Interval = OversampleDebounceDelay;
-            _oversampleTimer.IsRepeating = false;
-            _oversampleTimer.Tick += OversampleTimer_OnTick;
-        }
-
-        _oversampleTimer.Stop();
-        _oversampleTimer.Start();
-    }
-
-    private void StopOversampleTimer()
-    {
-        _oversampleTimer?.Stop();
-    }
-
-    private void DisposeOversampleTimer()
-    {
-        if (_oversampleTimer is null)
-        {
-            return;
-        }
-
-        _oversampleTimer.Stop();
-        _oversampleTimer.Tick -= OversampleTimer_OnTick;
-        _oversampleTimer = null;
-    }
-
-    private void OversampleTimer_OnTick(DispatcherQueueTimer sender, object args)
-    {
-        if (!_loaded || ZoomFactor <= 1.0)
-        {
-            return;
-        }
-
-        _isOversampleActive = true;
-        TryExecuteUpdate(UpdateSize);
-        TryExecuteUpdate(UpdateScale);
     }
 
     private void ApplyViewportTransform()
@@ -324,8 +184,8 @@ public partial class VideoView : SwapChainPanel
     {
         if (_loaded)
         {
-            TryExecuteUpdate(UpdateSize);
             TryExecuteUpdate(UpdateScale);
+            TryExecuteUpdate(UpdateSize);
         }
     }
 
@@ -362,13 +222,15 @@ public partial class VideoView : SwapChainPanel
 
     private void CreateSwapChain()
     {
-        if (!TryGetTargetSwapChainSize(out int targetWidth, out int targetHeight, out _, out _, out _))
+        if (!double.IsFinite(ActualWidth) || !double.IsFinite(ActualHeight) ||
+            ActualWidth <= 0 || ActualHeight <= 0 ||
+            !TryGetBaseCompositionScale(out double scaleX, out double scaleY))
         {
             return;
         }
 
-        uint width = (uint)targetWidth;
-        uint height = (uint)targetHeight;
+        uint width = (uint)Math.Clamp(Math.Round(ActualWidth * scaleX), 1.0, MaxTextureDimension);
+        uint height = (uint)Math.Clamp(Math.Round(ActualHeight * scaleY), 1.0, MaxTextureDimension);
 
         DestroySwapChain();
 
@@ -454,10 +316,15 @@ public partial class VideoView : SwapChainPanel
             return;
         }
 
-        if (!TryGetTargetSwapChainSize(out int w, out int h, out _, out _, out _))
+        if (!double.IsFinite(ActualWidth) || !double.IsFinite(ActualHeight) ||
+            ActualWidth <= 0 || ActualHeight <= 0 ||
+            !TryGetBaseCompositionScale(out double scaleX, out double scaleY))
         {
             return;
         }
+
+        int w = (int)Math.Clamp(Math.Round(ActualWidth * scaleX), 1.0, MaxTextureDimension);
+        int h = (int)Math.Clamp(Math.Round(ActualHeight * scaleY), 1.0, MaxTextureDimension);
 
         if (w == _lastAppliedSwapChainWidth && h == _lastAppliedSwapChainHeight)
         {
@@ -477,79 +344,32 @@ public partial class VideoView : SwapChainPanel
             return;
         }
 
-        if (!TryGetTargetSwapChainSize(out int width, out int height, out double baseScaleX, out double baseScaleY, out bool isOversampled))
+        if (!TryGetBaseCompositionScale(out double scaleX, out double scaleY))
         {
             return;
         }
 
-        // At 1x oversample (normal viewing/resizing), keep MatrixTransform strictly locked
-        // to 1/baseScale so it remains invariant across ActualWidth/ActualHeight changes.
-        float m11 = isOversampled ? (float)(ActualWidth / width) : 1.0f / (float)baseScaleX;
-        float m22 = isOversampled ? (float)(ActualHeight / height) : 1.0f / (float)baseScaleY;
-        if (!float.IsFinite(m11) || !float.IsFinite(m22) || m11 <= 0.0f || m22 <= 0.0f)
+        if (Math.Abs(scaleX - _lastAppliedMatrixScaleX) < 1e-4 &&
+            Math.Abs(scaleY - _lastAppliedMatrixScaleY) < 1e-4)
         {
             return;
         }
 
-        if (Math.Abs(m11 - _lastAppliedMatrixM11) < 1e-5f &&
-            Math.Abs(m22 - _lastAppliedMatrixM22) < 1e-5f)
-        {
-            return;
-        }
-
+        // Keep DXGI MatrixTransform strictly locked to display DPI (1 / baseScale) and never
+        // resize the swap chain dynamically during zoom/pan so LibVLC's async render thread
+        // never stalls on ResizeBuffers or races MatrixTransform.
         using var swapChain2 = _swapChain.QueryInterface<IDXGISwapChain2>();
         if (swapChain2 is not null)
         {
             var matrix = new Matrix3x2(
-                m11, 0.0f,
-                0.0f, m22,
+                1.0f / (float)scaleX, 0.0f,
+                0.0f, 1.0f / (float)scaleY,
                 0.0f, 0.0f
             );
             swapChain2.MatrixTransform = matrix;
-            _lastAppliedMatrixM11 = m11;
-            _lastAppliedMatrixM22 = m22;
+            _lastAppliedMatrixScaleX = scaleX;
+            _lastAppliedMatrixScaleY = scaleY;
         }
-    }
-
-    private bool TryGetTargetSwapChainSize(
-        out int width,
-        out int height,
-        out double baseScaleX,
-        out double baseScaleY,
-        out bool isOversampled)
-    {
-        if (!double.IsFinite(ActualWidth) || !double.IsFinite(ActualHeight) ||
-            ActualWidth <= 0 || ActualHeight <= 0 ||
-            !TryGetBaseCompositionScale(out baseScaleX, out baseScaleY))
-        {
-            width = 0;
-            height = 0;
-            baseScaleX = 0;
-            baseScaleY = 0;
-            isOversampled = false;
-            return false;
-        }
-
-        double baseW = ActualWidth * baseScaleX;
-        double baseH = ActualHeight * baseScaleY;
-        double oversample = 1.0;
-
-        if (_isOversampleActive && ZoomFactor > 1.0 &&
-            _naturalVideoWidth > 0 && _naturalVideoHeight > 0 &&
-            baseW > 0 && baseH > 0)
-        {
-            double neededScale = Math.Max(_naturalVideoWidth / baseW, _naturalVideoHeight / baseH);
-            double maxAllowedScale = Math.Min(MaxOversampledDimension / baseW, MaxOversampledDimension / baseH);
-            if (neededScale > 1.0 && maxAllowedScale > 1.0)
-            {
-                oversample = Math.Min(neededScale, maxAllowedScale);
-            }
-        }
-
-        isOversampled = oversample > 1.0;
-        width = (int)Math.Clamp(Math.Round(baseW * oversample), 1.0, MaxTextureDimension);
-        height = (int)Math.Clamp(Math.Round(baseH * oversample), 1.0, MaxTextureDimension);
-        return true;
     }
 
     private bool TryGetBaseCompositionScale(out double scaleX, out double scaleY)
@@ -633,8 +453,8 @@ public partial class VideoView : SwapChainPanel
         _loaded = false;
         _lastAppliedSwapChainWidth = 0;
         _lastAppliedSwapChainHeight = 0;
-        _lastAppliedMatrixM11 = 0.0f;
-        _lastAppliedMatrixM22 = 0.0f;
+        _lastAppliedMatrixScaleX = 0;
+        _lastAppliedMatrixScaleY = 0;
     }
 
     private static bool IsGraphicsException(Exception ex)

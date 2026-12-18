@@ -44,11 +44,6 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
     /// </summary>
     public event EventHandler? ResetZoomRequested;
 
-    /// <summary>
-    /// Occurs when the active video's natural pixel dimensions change (or reset to <see langword="default"/> when playback stops).
-    /// </summary>
-    public event EventHandler<Size>? NaturalVideoSizeChanged;
-
     public LibVLCSharp.Shared.MediaPlayer? VlcPlayer => (_playerContext.MediaPlayer as VlcMediaPlayer)?.VlcPlayer;
 
     private IMediaPlayer? MediaPlayer
@@ -123,7 +118,6 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
             oldPlayer.PositionChanged -= OnPositionChanged;
             oldPlayer.MediaFailed -= OnMediaFailed;
             oldPlayer.PlaybackItemChanged -= OnPlaybackItemChanged;
-            oldPlayer.NaturalVideoSizeChanged -= OnNaturalVideoSizeChanged;
             MediaPlayer = null;
         }
 
@@ -205,7 +199,6 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
                     vlcMediaPlayer.PositionChanged += OnPositionChanged;
                     vlcMediaPlayer.MediaFailed += OnMediaFailed;
                     vlcMediaPlayer.PlaybackItemChanged += OnPlaybackItemChanged;
-                    vlcMediaPlayer.NaturalVideoSizeChanged += OnNaturalVideoSizeChanged;
                     MediaPlayer = vlcMediaPlayer;
                 });
 
@@ -490,17 +483,11 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
         _transportControlsService.UpdatePlaybackPosition(sender.Position, TimeSpan.Zero, sender.NaturalDuration);
     }
 
-    private void OnNaturalVideoSizeChanged(IMediaPlayer sender, EventArgs args)
-    {
-        NaturalVideoSizeChanged?.Invoke(this, new Size(sender.NaturalVideoWidth, sender.NaturalVideoHeight));
-    }
-
     private void OnPlaybackItemChanged(IMediaPlayer sender, ValueChangedEventArgs<IPlaybackItem?> args)
     {
         if (args.NewValue is null)
         {
             ClearViewRequested?.Invoke(this, EventArgs.Empty);
-            NaturalVideoSizeChanged?.Invoke(this, default);
         }
 
         if (!ReferenceEquals(args.OldValue, args.NewValue))
