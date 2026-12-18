@@ -10,15 +10,15 @@
   IgnorableNamespaces="uap uap3 uap5 mp desktop4">
 
   <Identity
-    Name="Screenbox"
-    Publisher="CN=ABCDF790-DBE4-48F7-8204-32FCB69ADF9C"
+    Name="LimeReverse.ScreenBoxLime"
+    Publisher="CN=Lime"
     Version="1.0.0.0" />
 
   <mp:PhoneIdentity PhoneProductId="13f69037-4fca-4b86-a6f5-a77c0969d41a" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
 
   <Properties>
-    <DisplayName>[Debug] Screenbox Media Player</DisplayName>
-    <PublisherDisplayName>Tung H.</PublisherDisplayName>
+    <DisplayName>ScreenBoxLime Media Player</DisplayName>
+    <PublisherDisplayName>Lime</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 
@@ -36,12 +36,12 @@
       EntryPoint="Screenbox.App"
       desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements
-        DisplayName="[Debug] Screenbox Media Player"
+        DisplayName="ScreenBoxLime Media Player"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png"
         Description="ms-resource:ManifestResources/AppDescription"
         BackgroundColor="transparent">
-        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square71x71Logo="Assets\SmallTile.png" Square310x310Logo="Assets\LargeTile.png" ShortName="Screenbox">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square71x71Logo="Assets\SmallTile.png" Square310x310Logo="Assets\LargeTile.png" ShortName="ScreenBoxLime">
           <uap:ShowNameOnTiles>
             <uap:ShowOn Tile="square150x150Logo" />
             <uap:ShowOn Tile="wide310x150Logo" />

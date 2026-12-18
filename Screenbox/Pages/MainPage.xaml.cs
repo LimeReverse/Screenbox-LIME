@@ -8,10 +8,8 @@ using Screenbox.Core;
 using Screenbox.Core.Helpers;
 using Screenbox.Core.Models;
 using Screenbox.Core.ViewModels;
-using Screenbox.Helpers;
 using Screenbox.UI.Input;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.Graphics.Display;
 using Windows.System;
 using Windows.UI.Core;
 using Windows.UI.Xaml;
@@ -53,7 +51,6 @@ public sealed partial class MainPage : Page, IContentFrame
             { "videos", typeof(VideosPage) },
             { "music", typeof(MusicPage) },
             { "queue", typeof(PlayQueuePage) },
-            { "network", typeof(NetworkPage) },
             { "playlists", typeof(PlaylistsPage) },
             { "settings", typeof(SettingsPage) }
         };
@@ -103,23 +100,6 @@ public sealed partial class MainPage : Page, IContentFrame
         Window.Current.Dispatcher.AcceleratorKeyActivated += CoreDispatcher_AcceleratorKeyActivated;
         SystemNavigationManager.GetForCurrentView().BackRequested += System_BackRequested;
         Window.Current.CoreWindow.PointerPressed += CoreWindow_PointerPressed;
-        Window.Current.SizeChanged += Window_SizeChanged;
-
-        var bounds = Window.Current.Bounds;
-        LayoutDiagnostics.UpdateWindowSize(bounds.Width, bounds.Height);
-        LayoutDiagnostics.UpdatePlayerVisible(ViewModel.PlayerVisible);
-        LayoutDiagnostics.UpdateNavDisplayMode(NavView.DisplayMode.ToString());
-
-        try
-        {
-            DisplayInformation displayInformation = DisplayInformation.GetForCurrentView();
-            LayoutDiagnostics.UpdateDisplayInfo(displayInformation);
-            displayInformation.DpiChanged += DisplayInformation_DpiChanged;
-        }
-        catch
-        {
-            // DisplayInformation may be unavailable in non-standard views
-        }
 
         ViewModel.NavigationViewDisplayMode = (Windows.UI.Xaml.Controls.NavigationViewDisplayMode)NavView.DisplayMode;
 
@@ -131,21 +111,10 @@ public sealed partial class MainPage : Page, IContentFrame
         }
     }
 
-    private static void Window_SizeChanged(object sender, WindowSizeChangedEventArgs e)
-    {
-        LayoutDiagnostics.UpdateWindowSize(e.Size.Width, e.Size.Height);
-    }
-
-    private static void DisplayInformation_DpiChanged(DisplayInformation sender, object args)
-    {
-        LayoutDiagnostics.UpdateDisplayInfo(sender);
-    }
-
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(ViewModel.PlayerVisible))
         {
-            LayoutDiagnostics.UpdatePlayerVisible(ViewModel.PlayerVisible);
             UpdateNavigationViewState(NavView.DisplayMode, NavView.IsPaneOpen);
 
             if (!ViewModel.PlayerVisible)
@@ -175,7 +144,6 @@ public sealed partial class MainPage : Page, IContentFrame
     private void ContentFrame_Navigating(object sender, NavigatingCancelEventArgs e)
     {
         string toPage = e.SourcePageType?.Name ?? string.Empty;
-        LayoutDiagnostics.UpdateCurrentPage(toPage);
         _logger.LogInformation("Navigation requested from {FromPage} to {ToPage} with mode {NavigationMode}.",
             ((Frame)sender).CurrentSourcePageType?.Name ?? string.Empty,
             toPage,
@@ -304,7 +272,6 @@ public sealed partial class MainPage : Page, IContentFrame
 
     private void NavView_OnDisplayModeChanged(NavigationView sender, NavigationViewDisplayModeChangedEventArgs args)
     {
-        LayoutDiagnostics.UpdateNavDisplayMode(args.DisplayMode.ToString());
         UpdateNavigationViewState(args.DisplayMode, NavView.IsPaneOpen);
         ViewModel.NavigationViewDisplayMode = (Windows.UI.Xaml.Controls.NavigationViewDisplayMode)args.DisplayMode;
     }

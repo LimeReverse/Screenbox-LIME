@@ -20,7 +20,6 @@ public static class ServiceHelpers
         services.AddTransient<CompositeTrackPickerViewModel>();
         services.AddTransient<SeekBarViewModel>();
         services.AddTransient<VideosPageViewModel>();
-        services.AddTransient<NetworkPageViewModel>();
         services.AddTransient<FolderViewPageViewModel>();
         services.AddTransient<FolderListViewPageViewModel>();
         services.AddTransient<PlayerControlsViewModel>();

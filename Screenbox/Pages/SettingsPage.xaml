@@ -722,36 +722,16 @@
                 <!--  About section  -->
                 <TextBlock Style="{StaticResource SettingsSectionHeaderTextBlockStyle}" Text="{x:Bind strings:Resources.SettingsCategoryAbout}" />
 
-                <ctc:SettingsExpander
-                    Margin="{StaticResource SettingsCardMargin}"
-                    Description="Made with ❤️ by Tung Huynh"
+                <ctc:SettingsCard
+                    Margin="0,0,0,28"
+                    Description="by Lime"
                     Header="{x:Bind strings:ManifestResources.FriendlyAppDisplayName}"
                     HeaderIcon="{ui:BitmapIcon Source=ms-appx:///Assets/StoreLogo.png}">
                     <TextBlock
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                         IsTextSelectionEnabled="True"
                         Text="{x:Bind strings:Resources.VersionText}" />
-                    <ctc:SettingsExpander.Items>
-                        <ctc:SettingsCard HorizontalContentAlignment="Left" ContentAlignment="Vertical">
-                            <StackPanel Margin="{StaticResource HyperlinkButtonInlineMargin}" Orientation="Vertical">
-                                <HyperlinkButton Content="{x:Bind strings:Resources.PrivacyPolicy}" NavigateUri="https://github.com/huynhsontung/Screenbox/blob/main/PRIVACY.md" />
-                                <HyperlinkButton Content="{x:Bind strings:Resources.License}" NavigateUri="https://github.com/huynhsontung/Screenbox/blob/main/LICENSE" />
-                                <HyperlinkButton Content="{x:Bind strings:Resources.ThirdPartyNotices}" NavigateUri="https://github.com/huynhsontung/Screenbox/blob/main/NOTICE.md" />
-                                <HyperlinkButton Content="{x:Bind strings:Resources.HyperlinkSourceCode}" NavigateUri="https://github.com/huynhsontung/Screenbox" />
-                            </StackPanel>
-                        </ctc:SettingsCard>
-                    </ctc:SettingsExpander.Items>
-                </ctc:SettingsExpander>
-
-                <StackPanel
-                    Margin="0,8,0,28"
-                    Padding="{StaticResource HyperlinkButtonInlineMargin}"
-                    Orientation="Vertical"
-                    XYFocusKeyboardNavigation="Enabled">
-                    <HyperlinkButton Content="{x:Bind strings:Resources.HyperlinkDiscord}" NavigateUri="https://discord.gg/HZPZXjANxz" />
-                    <HyperlinkButton Content="{x:Bind strings:Resources.HyperlinkSponsor}" NavigateUri="https://github.com/sponsors/huynhsontung" />
-                    <HyperlinkButton Content="{x:Bind strings:Resources.HyperlinkTranslate}" NavigateUri="https://crowdin.com/project/screenbox" />
-                </StackPanel>
+                </ctc:SettingsCard>
 
             </StackPanel>
         </ScrollViewer>

@@ -4,7 +4,6 @@ using System.Linq;
 using System.Security;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Messaging;
-using CommunityToolkit.WinUI.Helpers;
 using LibVLCSharp.Shared;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -17,9 +16,6 @@ using Screenbox.Core.ViewModels;
 using Screenbox.Helpers;
 using Screenbox.Lively;
 using Screenbox.Pages;
-using Screenbox.Services;
-using Sentry;
-using Sentry.Protocol;
 using Windows.ApplicationModel;
 using Windows.ApplicationModel.Activation;
 using Windows.ApplicationModel.Core;
@@ -37,7 +33,6 @@ sealed partial class App : Application
 {
     private readonly IServiceProvider _services;
     private readonly ILogger<App> _logger;
-    private readonly ITelemetryService _telemetryService;
 
     /// <summary>
     /// Initializes the singleton application object.  This is the first line of authored code
@@ -45,9 +40,6 @@ sealed partial class App : Application
     /// </summary>
     public App()
     {
-        // Initialize Sentry SDK and immediately register error handlers before XAML is initialized
-        _ = InitializeSentrySdk();
-        UnhandledException += App_UnhandledException;
         CoreApplication.UnhandledErrorDetected += CoreApplication_UnhandledErrorDetected;
         GlobalizationHelper.SyncCurrentCultureWithAppLanguage();
 
@@ -72,7 +64,6 @@ sealed partial class App : Application
         CommunityToolkit.Mvvm.DependencyInjection.Ioc.Default.ConfigureServices(_services);
 
         _logger = _services.GetRequiredService<ILogger<App>>();
-        _telemetryService = _services.GetRequiredService<ITelemetryService>();
 
         Suspending += OnSuspending;
     }
@@ -86,26 +77,6 @@ sealed partial class App : Application
         }
         catch (Exception ex)
         {
-            // Tell Sentry this was an unhandled exception
-            ex.Data[Mechanism.HandledKey] = false;
-            ex.Data[Mechanism.MechanismKey] = "CoreApplication.UnhandledErrorDetected";
-
-            // Capture the exception with passively cached layout diagnostics
-            SentrySdk.CaptureException(ex, scope =>
-            {
-                try
-                {
-                    LayoutDiagnostics.ApplyToScope(scope);
-                }
-                catch
-                {
-                    // Never let diagnostic enrichment interfere with crash reporting
-                }
-            });
-
-            // Flush the event immediately
-            SentrySdk.FlushAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
-
             if (ex is VLCException { Message: "Could not create Direct3D11 device : No compatible adapter found." })
             {
                 WeakReferenceMessenger.Default.Send(new CriticalErrorMessage(Strings.Resources.CriticalErrorDirect3D11NotAvailable));
@@ -117,52 +88,17 @@ sealed partial class App : Application
         }
     }
 
-    [SecurityCritical]
-    private void App_UnhandledException(object sender, Windows.UI.Xaml.UnhandledExceptionEventArgs e)
-    {
-        // Get a reference to the exception, because the Exception property is cleared when accessed.
-        var exception = e.Exception;
-        if (exception != null)
-        {
-            // Tell Sentry this was an unhandled exception
-            exception.Data[Mechanism.HandledKey] = false;
-            exception.Data[Mechanism.MechanismKey] = "Application.UnhandledException";
-
-            // Capture the exception with passively cached layout diagnostics
-            SentrySdk.CaptureException(exception, scope =>
-            {
-                try
-                {
-                    LayoutDiagnostics.ApplyToScope(scope);
-                }
-                catch
-                {
-                    // Never let diagnostic enrichment interfere with crash reporting
-                }
-            });
-
-            // Flush the event immediately
-            SentrySdk.FlushAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
-        }
-    }
-
     private static IServiceProvider ConfigureServices()
     {
         ServiceCollection services = new();
         ServiceHelpers.PopulateCoreServices(services);
         services.AddLivelyWallpaperServices();
-        services.AddSingleton<ITelemetryService, SentryTelemetryService>();
         services.AddLogging(builder =>
         {
 #if DEBUG
             builder.AddDebug();
             builder.SetMinimumLevel(Microsoft.Extensions.Logging.LogLevel.Debug);
 #endif
-            builder.AddSentry(options =>
-            {
-                options.MinimumEventLevel = Microsoft.Extensions.Logging.LogLevel.Error;
-                options.MinimumBreadcrumbLevel = Microsoft.Extensions.Logging.LogLevel.Information;
-            });
         });
 
         // Services
@@ -176,7 +112,6 @@ sealed partial class App : Application
             new KeyValuePair<Type, Type>(typeof(SongsPageViewModel), typeof(SongsPage)),
             new KeyValuePair<Type, Type>(typeof(ArtistsPageViewModel), typeof(ArtistsPage)),
             new KeyValuePair<Type, Type>(typeof(AlbumsPageViewModel), typeof(AlbumsPage)),
-            new KeyValuePair<Type, Type>(typeof(NetworkPageViewModel), typeof(NetworkPage)),
             new KeyValuePair<Type, Type>(typeof(PlayQueuePageViewModel), typeof(PlayQueuePage)),
             new KeyValuePair<Type, Type>(typeof(SettingsPageViewModel), typeof(SettingsPage)),
             new KeyValuePair<Type, Type>(typeof(AlbumDetailsPageViewModel), typeof(AlbumDetailsPage)),
@@ -192,27 +127,6 @@ sealed partial class App : Application
         ));
 
         return services.BuildServiceProvider();
-    }
-
-    private static IDisposable InitializeSentrySdk()
-    {
-        var initRef = SentrySdk.Init(options => ConfigureSentryOptions(options));
-
-        SentrySdk.ConfigureScope(scope =>
-        {
-            scope.SetTag("device_family", DeviceInfoHelper.DeviceFamily);
-        });
-
-        return initRef;
-    }
-
-    private static void ConfigureSentryOptions(SentryOptions options)
-    {
-        options.Dsn = Secrets.SentryDsn;
-        options.SampleRate = 1.0f;
-        options.IsGlobalModeEnabled = true;
-        options.AutoSessionTracking = true;
-        options.Release = $"screenbox@{Package.Current.Id.Version.ToFormattedString(3)}";
     }
 
     private void SetMinWindowSize()
@@ -314,11 +228,6 @@ sealed partial class App : Application
         {
             _logger.LogInformation("Application is suspending.");
             var tasks = WeakReferenceMessenger.Default.Send<SuspendingMessage>().Responses.ToList();
-            if (_telemetryService.IsEnabled)
-            {
-                tasks.Add(_telemetryService.FlushAsync());
-            }
-
             await Task.WhenAll(tasks);
         }
         catch (Exception)

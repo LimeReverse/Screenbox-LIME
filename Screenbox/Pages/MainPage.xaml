@@ -135,17 +135,6 @@
                     </muxc:NavigationViewItem.KeyboardAccelerators>
                     <TextBlock x:Name="VideosNavItemText" Text="{x:Bind strings:Resources.VideoLibrary}" />
                 </muxc:NavigationViewItem>
-                <muxc:NavigationViewItem
-                    extensions:AcceleratorService.ToolTip="{x:Bind strings:Resources.Network}"
-                    AccessKey="{x:Bind strings:KeyboardResources.NavigationItemNetworkKey}"
-                    Icon="MapDrive"
-                    KeyTipPlacementMode="Right"
-                    Tag="network">
-                    <muxc:NavigationViewItem.KeyboardAccelerators>
-                        <KeyboardAccelerator Key="N" Modifiers="Control" />
-                    </muxc:NavigationViewItem.KeyboardAccelerators>
-                    <TextBlock x:Name="NetworkNavItemText" Text="{x:Bind strings:Resources.Network}" />
-                </muxc:NavigationViewItem>
                 <muxc:NavigationViewItemSeparator />
                 <muxc:NavigationViewItem
                     extensions:AcceleratorService.ToolTip="{x:Bind strings:Resources.PlayQueue}"
@@ -252,7 +241,7 @@
             Description="{x:Bind strings:Resources.CriticalError}"
             Emoticon="Sad"
             Message="{x:Bind ViewModel.CriticalErrorMessage, Mode=OneWay}"
-            NavigateUri="https://github.com/huynhsontung/Screenbox"
+            NavigateUri="https://github.com/LimeReverse/Screenbox-LIME"
             Visibility="Collapsed">
             <Border Background="{ThemeResource SystemControlForegroundChromeWhiteBrush}">
                 <Path
@@ -334,12 +323,6 @@
                                 Duration="{StaticResource NavItemTextShowDuration}" />
                             <DoubleAnimation
                                 Storyboard.TargetName="VideosNavItemText"
-                                Storyboard.TargetProperty="Opacity"
-                                From="0"
-                                To="1"
-                                Duration="{StaticResource NavItemTextShowDuration}" />
-                            <DoubleAnimation
-                                Storyboard.TargetName="NetworkNavItemText"
                                 Storyboard.TargetProperty="Opacity"
                                 From="0"
                                 To="1"
