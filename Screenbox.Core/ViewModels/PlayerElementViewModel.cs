@@ -44,6 +44,11 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
     /// </summary>
     public event EventHandler? ResetZoomRequested;
 
+    /// <summary>
+    /// Occurs when the effective natural video dimensions change (including aspect ratio crop changes).
+    /// </summary>
+    public event EventHandler<Size>? NaturalVideoSizeChanged;
+
     public LibVLCSharp.Shared.MediaPlayer? VlcPlayer => (_playerContext.MediaPlayer as VlcMediaPlayer)?.VlcPlayer;
 
     private IMediaPlayer? MediaPlayer
@@ -118,6 +123,7 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
             oldPlayer.PositionChanged -= OnPositionChanged;
             oldPlayer.MediaFailed -= OnMediaFailed;
             oldPlayer.PlaybackItemChanged -= OnPlaybackItemChanged;
+            oldPlayer.NaturalVideoSizeChanged -= OnNaturalVideoSizeChanged;
             MediaPlayer = null;
         }
 
@@ -199,6 +205,7 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
                     vlcMediaPlayer.PositionChanged += OnPositionChanged;
                     vlcMediaPlayer.MediaFailed += OnMediaFailed;
                     vlcMediaPlayer.PlaybackItemChanged += OnPlaybackItemChanged;
+                    vlcMediaPlayer.NaturalVideoSizeChanged += OnNaturalVideoSizeChanged;
                     MediaPlayer = vlcMediaPlayer;
                 });
 
@@ -488,12 +495,29 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
         if (args.NewValue is null)
         {
             ClearViewRequested?.Invoke(this, EventArgs.Empty);
+            NaturalVideoSizeChanged?.Invoke(this, default);
         }
 
         if (!ReferenceEquals(args.OldValue, args.NewValue))
         {
             ResetZoomRequested?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    private void OnNaturalVideoSizeChanged(IMediaPlayer sender, EventArgs args)
+    {
+        _dispatcherQueue.TryEnqueue(() =>
+        {
+            if (!ReferenceEquals(MediaPlayer, sender)) return;
+
+            if (sender.NaturalVideoWidth > 0 && sender.NaturalVideoHeight > 0 && _aspectRatio is not { Width: 0, Height: 0 })
+            {
+                SetCropGeometry(_aspectRatio, forceApply: true);
+                return;
+            }
+
+            NaturalVideoSizeChanged?.Invoke(this, GetEffectiveVideoSize(sender));
+        });
     }
 
     private void TransportControlsOnPlaybackPositionChangeRequested(SystemMediaTransportControls sender, PlaybackPositionChangeRequestedEventArgs args)
@@ -535,20 +559,33 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
         _transportControlsService.UpdatePlaybackStatus(sender.PlaybackState);
     }
 
-    private void SetCropGeometry(Size size)
+    private void SetCropGeometry(Size size, bool forceApply = false)
     {
         if (MediaPlayer == null || size.Width < 0 || size.Height < 0) return;
         Rect defaultSize = new(0, 0, 1, 1);
         if (size is { Width: 0, Height: 0 })
         {
-            if (MediaPlayer.NormalizedSourceRect == defaultSize) return;
+            if (!forceApply && MediaPlayer.NormalizedSourceRect == defaultSize) return;
             MediaPlayer.NormalizedSourceRect = defaultSize;
+            NaturalVideoSizeChanged?.Invoke(this, GetEffectiveVideoSize(MediaPlayer));
         }
         else
         {
             if (double.IsNaN(size.Width) || double.IsNaN(size.Height))
             {
                 size = _viewSize;
+            }
+
+            if (MediaPlayer.NaturalVideoWidth == 0 || MediaPlayer.NaturalVideoHeight == 0 ||
+                size.Width <= 0 || size.Height <= 0 ||
+                !double.IsFinite(size.Width) || !double.IsFinite(size.Height))
+            {
+                if (forceApply)
+                {
+                    NaturalVideoSizeChanged?.Invoke(this, GetEffectiveVideoSize(MediaPlayer));
+                }
+
+                return;
             }
 
             double leftOffset = 0.5, topOffset = 0.5;
@@ -560,8 +597,28 @@ public sealed partial class PlayerElementViewModel : ObservableRecipient,
             leftOffset -= width / 2;
             topOffset -= height / 2;
 
-            MediaPlayer.NormalizedSourceRect = new Rect(leftOffset, topOffset, width, height);
+            Rect newRect = new(leftOffset, topOffset, width, height);
+            if (!forceApply && MediaPlayer.NormalizedSourceRect == newRect) return;
+            MediaPlayer.NormalizedSourceRect = newRect;
+            NaturalVideoSizeChanged?.Invoke(this, GetEffectiveVideoSize(MediaPlayer));
         }
+    }
+
+    private static Size GetEffectiveVideoSize(IMediaPlayer player)
+    {
+        if (player.NaturalVideoWidth == 0 || player.NaturalVideoHeight == 0)
+        {
+            return default;
+        }
+
+        Rect sourceRect = player.NormalizedSourceRect;
+        double width = sourceRect.Width > 0 && double.IsFinite(sourceRect.Width)
+            ? player.NaturalVideoWidth * sourceRect.Width
+            : player.NaturalVideoWidth;
+        double height = sourceRect.Height > 0 && double.IsFinite(sourceRect.Height)
+            ? player.NaturalVideoHeight * sourceRect.Height
+            : player.NaturalVideoHeight;
+        return new Size(width, height);
     }
 
     private static void UpdateDisplayRequest(MediaPlaybackState state, DisplayRequestTracker tracker)

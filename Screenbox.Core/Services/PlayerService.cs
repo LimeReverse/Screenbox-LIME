@@ -187,7 +187,7 @@ public sealed partial class PlayerService : IPlayerService
 
     private LibVLC InitializeLibVlc(string[] swapChainOptions)
     {
-        List<string> options = new(swapChainOptions.Length + 6)
+        List<string> options = new(swapChainOptions.Length + 4)
         {
 #if DEBUG
             "--verbose=3",
@@ -196,9 +196,7 @@ public sealed partial class PlayerService : IPlayerService
 #endif
             "--aout=winstore",
             //"--sout-chromecast-conversion-quality=0",
-            "--no-osd",
-            "--input-fast-seek",
-            "--file-caching=150"
+            "--no-osd"
         };
         options.AddRange(swapChainOptions);
 #if DEBUG

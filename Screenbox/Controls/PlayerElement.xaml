@@ -43,14 +43,17 @@
             Canvas.ZIndex="0"
             IsHitTestVisible="False"
             SizeChanged="VideoViewportClip_OnSizeChanged">
-            <vlcSharp:VideoView
-                x:Name="VlcVideoView"
-                FlowDirection="LeftToRight"
-                Initialized="VlcVideoView_OnInitialized"
-                IsHitTestVisible="False"
-                KeyboardAcceleratorPlacementMode="Hidden"
-                MediaPlayer="{x:Bind ViewModel.VlcPlayer}"
-                SizeChanged="VlcVideoView_OnSizeChanged" />
+            <Canvas>
+                <vlcSharp:VideoView
+                    x:Name="VlcVideoView"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    FlowDirection="LeftToRight"
+                    Initialized="VlcVideoView_OnInitialized"
+                    IsHitTestVisible="False"
+                    KeyboardAcceleratorPlacementMode="Hidden"
+                    MediaPlayer="{x:Bind ViewModel.VlcPlayer}" />
+            </Canvas>
         </Grid>
 
         <Border

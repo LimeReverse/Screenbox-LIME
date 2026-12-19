@@ -182,6 +182,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
         get => _normalizedSourceRect;
         set
         {
+            if (_isDisposed) return;
             if (value == _defaultSourceRect)
             {
                 _normalizedSourceRect = _defaultSourceRect;
@@ -236,6 +237,8 @@ public sealed class VlcMediaPlayer : IMediaPlayer
                 VlcPlayer.Stop();
                 if (_playbackItem != null) RemoveItemHandlers(_playbackItem);
                 _playbackItem = null;
+                NaturalVideoWidth = 0;
+                NaturalVideoHeight = 0;
             }
             else
             {
@@ -310,6 +313,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
         VlcPlayer.ESAdded += VlcPlayer_ESAdded;
         VlcPlayer.ESSelected += VlcPlayer_ESSelected;
         VlcPlayer.SeekableChanged += VlcPlayer_SeekableChanged;
+        VlcPlayer.Vout += VlcPlayer_Vout;
 
         // Notify VLC to auto detect new audio device on device changed
         MediaDevice.DefaultAudioRenderDeviceChanged += MediaDevice_DefaultAudioRenderDeviceChanged;
@@ -413,8 +417,24 @@ public sealed class VlcMediaPlayer : IMediaPlayer
         }
 
         // Update video dimension
+        UpdateNaturalVideoSize(allowZero: true);
+    }
+
+    private void VlcPlayer_Vout(object? sender, MediaPlayerVoutEventArgs e)
+    {
+        if (e.Count <= 0 || _isDisposed) return;
+
+        // Catch video outputs initialized slightly after the initial Playing callback.
+        UpdateNaturalVideoSize(allowZero: false);
+    }
+
+    private void UpdateNaturalVideoSize(bool allowZero)
+    {
+        if (_isDisposed) return;
+
         uint px = 0, py = 0;
         VlcPlayer.Size(0, ref px, ref py);
+        if (!allowZero && (px == 0 || py == 0)) return;
         if (NaturalVideoWidth != px || NaturalVideoHeight != py)
         {
             NaturalVideoWidth = px;
@@ -534,13 +554,13 @@ public sealed class VlcMediaPlayer : IMediaPlayer
 
     public void Pause()
     {
-        if (PlaybackState != MediaPlaybackState.Playing) return;
+        if (_isDisposed || PlaybackState != MediaPlaybackState.Playing) return;
         VlcPlayer.Pause();
     }
 
     public void Play()
     {
-        if (_playbackItem?.Media == null) return;
+        if (_isDisposed || _playbackItem?.Media == null) return;
         if (_readyToPlay)
         {
             _readyToPlay = false;
@@ -565,6 +585,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
 
     public void StepForwardOneFrame()
     {
+        if (_isDisposed) return;
         CancelPendingSeek();
         VlcPlayer.NextFrame();
         var newValue = TimeSpan.FromTicks(VlcPlayer.Time * TimeSpan.TicksPerMillisecond);
@@ -578,7 +599,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
 
     public bool NextChapter()
     {
-        if (_playbackItem?.Media is null || _playbackItem.Chapters.Count == 0)
+        if (_isDisposed || _playbackItem?.Media is null || _playbackItem.Chapters.Count == 0)
             return false;
 
         CancelPendingSeek();
@@ -588,7 +609,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
 
     public bool PreviousChapter()
     {
-        if (_playbackItem?.Media is null || _playbackItem.Chapters.Count == 0)
+        if (_isDisposed || _playbackItem?.Media is null || _playbackItem.Chapters.Count == 0)
             return false;
 
         CancelPendingSeek();
@@ -640,6 +661,12 @@ public sealed class VlcMediaPlayer : IMediaPlayer
                             continue;
                         }
 
+                        VLCState state = VlcPlayer.State;
+                        if (state is VLCState.Stopped or VLCState.Error)
+                        {
+                            continue;
+                        }
+
                         VlcPlayer.Time = targetMs;
                     }
                 }
@@ -671,6 +698,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
 
     private void Replay()
     {
+        if (_isDisposed) return;
         CancelPendingSeek();
         VlcPlayer.Stop();
         VlcPlayer.Play();
@@ -678,6 +706,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
 
     private void MediaDevice_DefaultAudioRenderDeviceChanged(object sender, DefaultAudioRenderDeviceChangedEventArgs args)
     {
+        if (_isDisposed) return;
         if (args.Role == AudioDeviceRole.Default)
         {
             VlcPlayer.SetOutputDevice(args.Id);

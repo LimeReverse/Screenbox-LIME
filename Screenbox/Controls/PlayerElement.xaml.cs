@@ -43,6 +43,9 @@ public sealed partial class PlayerElement : UserControl,
     private const double KeyboardZoomStepFactor = 1.25;
     private const double MiddleClickDragThreshold = 3.0;
     private const double ZoomSnapToMinThreshold = 1.005;
+    private const double MinSwapChainLongEdge = 1920.0;
+    private const double MaxSwapChainLongEdge = 3840.0;
+    private const double PanelSizeChangeTolerance = 0.5;
     private static readonly TimeSpan ZoomIndicatorDuration = TimeSpan.FromMilliseconds(1200);
     private static readonly long MiddleTapSuppressionTicks = (long)(Stopwatch.Frequency * 0.25);
 
@@ -50,6 +53,7 @@ public sealed partial class PlayerElement : UserControl,
     private readonly DispatcherQueueTimer _zoomIndicatorTimer;
     private readonly GestureRecognizer _gestureRecognizer;
     private readonly RectangleGeometry _viewportClipGeometry = new();
+    private bool _isUnloaded;
     private bool _shouldSuppressNextClick;
     private uint? _trackedPointerId;
     private uint? _middlePointerId;
@@ -58,6 +62,11 @@ public sealed partial class PlayerElement : UserControl,
     private bool _middleMovedBeyondThreshold;
     private long _suppressMiddleTapUntilTicks;
     private Size _viewportSize;
+    private Size _panelSize;
+    private Size _naturalVideoSize;
+    private double _zoomFactor = MinZoomFactor;
+    private double _translateX;
+    private double _translateY;
 
     public event RoutedEventHandler? Click;
 
@@ -78,6 +87,9 @@ public sealed partial class PlayerElement : UserControl,
         _gestureRecognizer.Holding += GestureRecognizer_OnHolding;
         ViewModel.ClearViewRequested += ViewModel_OnResetZoomRequested;
         ViewModel.ResetZoomRequested += ViewModel_OnResetZoomRequested;
+        ViewModel.NaturalVideoSizeChanged += ViewModel_OnNaturalVideoSizeChanged;
+        VlcVideoView.DpiScaleChanged += VlcVideoView_OnDpiScaleChanged;
+        VideoViewportClip.Clip = _viewportClipGeometry;
 
         WeakReferenceMessenger.Default.Register<LoginDialogRequestMessage>(this);
         WeakReferenceMessenger.Default.Register<QuestionDialogRequestMessage>(this);
@@ -88,7 +100,7 @@ public sealed partial class PlayerElement : UserControl,
     /// </summary>
     public void ZoomIn()
     {
-        ZoomAroundCenter(VlcVideoView.ZoomFactor * KeyboardZoomStepFactor);
+        ZoomAroundCenter(_zoomFactor * KeyboardZoomStepFactor);
     }
 
     /// <summary>
@@ -96,7 +108,7 @@ public sealed partial class PlayerElement : UserControl,
     /// </summary>
     public void ZoomOut()
     {
-        ZoomAroundCenter(VlcVideoView.ZoomFactor / KeyboardZoomStepFactor);
+        ZoomAroundCenter(_zoomFactor / KeyboardZoomStepFactor);
     }
 
     /// <summary>
@@ -105,9 +117,9 @@ public sealed partial class PlayerElement : UserControl,
     /// <param name="showIndicator"><see langword="true"/> to briefly display the zoom badge; otherwise, <see langword="false"/>.</param>
     public void ResetZoom(bool showIndicator = true)
     {
-        bool wasZoomed = VlcVideoView.ZoomFactor > MinZoomFactor || VlcVideoView.PanX != 0.0 || VlcVideoView.PanY != 0.0;
-        VlcVideoView.ResetViewportTransform();
-        UpdateViewportClip(isZoomed: false);
+        bool wasZoomed = _zoomFactor > MinZoomFactor;
+        _zoomFactor = MinZoomFactor;
+        ApplyCenteredFitTransform();
 
         if (showIndicator)
         {
@@ -121,9 +133,12 @@ public sealed partial class PlayerElement : UserControl,
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _isUnloaded = true;
         WeakReferenceMessenger.Default.UnregisterAll(this);
         ViewModel.ClearViewRequested -= ViewModel_OnResetZoomRequested;
         ViewModel.ResetZoomRequested -= ViewModel_OnResetZoomRequested;
+        ViewModel.NaturalVideoSizeChanged -= ViewModel_OnNaturalVideoSizeChanged;
+        VlcVideoView.DpiScaleChanged -= VlcVideoView_OnDpiScaleChanged;
         _zoomIndicatorTimer.Stop();
         ClearMiddleButtonState(suppressTap: false);
 
@@ -137,33 +152,77 @@ public sealed partial class PlayerElement : UserControl,
 
     private void ViewModel_OnResetZoomRequested(object? sender, EventArgs e)
     {
-        _dispatcherQueue.TryEnqueue(() => ResetZoom(showIndicator: false));
+        _dispatcherQueue.TryEnqueue(() =>
+        {
+            if (_isUnloaded) return;
+            ResetZoom(showIndicator: false);
+        });
+    }
+
+    private void ViewModel_OnNaturalVideoSizeChanged(object? sender, Size videoSize)
+    {
+        if (_dispatcherQueue.HasThreadAccess)
+        {
+            ApplyNaturalVideoSize(videoSize);
+            return;
+        }
+
+        _dispatcherQueue.TryEnqueue(() => ApplyNaturalVideoSize(videoSize));
+    }
+
+    private void ApplyNaturalVideoSize(Size videoSize)
+    {
+        if (_isUnloaded) return;
+
+        bool hasOldCenter = TryGetNormalizedViewportCenter(
+            GetViewportWidth(),
+            GetViewportHeight(),
+            GetPanelWidth(),
+            GetPanelHeight(),
+            out double uCenter,
+            out double vCenter);
+
+        _naturalVideoSize = videoSize;
+        UpdateVideoPanelSize();
+        ReapplyViewportTransform(hasOldCenter && _zoomFactor > MinZoomFactor, uCenter, vCenter);
+    }
+
+    private void VlcVideoView_OnDpiScaleChanged(object? sender, EventArgs e)
+    {
+        if (_isUnloaded) return;
+
+        bool hasOldCenter = TryGetNormalizedViewportCenter(
+            GetViewportWidth(),
+            GetViewportHeight(),
+            GetPanelWidth(),
+            GetPanelHeight(),
+            out double uCenter,
+            out double vCenter);
+
+        UpdateVideoPanelSize();
+        ReapplyViewportTransform(hasOldCenter && _zoomFactor > MinZoomFactor, uCenter, vCenter);
     }
 
     private void VideoViewportClip_OnSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        Size oldSize = _viewportSize;
-        Size newSize = e.NewSize;
-        _viewportSize = newSize;
+        bool hasOldCenter = TryGetNormalizedViewportCenter(
+            GetViewportWidth(),
+            GetViewportHeight(),
+            GetPanelWidth(),
+            GetPanelHeight(),
+            out double uCenter,
+            out double vCenter);
 
-        if (VlcVideoView.ZoomFactor > MinZoomFactor)
-        {
-            double width = double.IsFinite(newSize.Width) && newSize.Width > 0 ? newSize.Width : 0.0;
-            double height = double.IsFinite(newSize.Height) && newSize.Height > 0 ? newSize.Height : 0.0;
-            double panX = oldSize.Width > 0 && width > 0 ? VlcVideoView.PanX * (width / oldSize.Width) : VlcVideoView.PanX;
-            double panY = oldSize.Height > 0 && height > 0 ? VlcVideoView.PanY * (height / oldSize.Height) : VlcVideoView.PanY;
-            ApplyViewportTransform(VlcVideoView.ZoomFactor, panX, panY, showIndicator: false);
-        }
+        _viewportSize = e.NewSize;
+        UpdateViewportClip();
+        ViewModel.UpdatePlayerViewSize(e.NewSize);
+        UpdateVideoPanelSize();
+        ReapplyViewportTransform(hasOldCenter && _zoomFactor > MinZoomFactor, uCenter, vCenter);
     }
 
     private void VlcVideoView_OnInitialized(object sender, VideoViewInitializedEventArgs e)
     {
         ViewModel.Initialize(e.SwapChainOptions);
-    }
-
-    private void VlcVideoView_OnSizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        ViewModel.UpdatePlayerViewSize(e.NewSize);
     }
 
     private void VideoViewButton_OnTapped(object sender, TappedRoutedEventArgs e)
@@ -241,13 +300,13 @@ public sealed partial class PlayerElement : UserControl,
                 _middleMovedBeyondThreshold = true;
             }
 
-            if (VlcVideoView.ZoomFactor > MinZoomFactor)
+            if (_zoomFactor > MinZoomFactor)
             {
                 double dx = currentPosition.X - _middleLastPosition.X;
                 double dy = currentPosition.Y - _middleLastPosition.Y;
                 if (dx != 0.0 || dy != 0.0)
                 {
-                    ApplyViewportTransform(VlcVideoView.ZoomFactor, VlcVideoView.PanX + dx, VlcVideoView.PanY + dy, showIndicator: false);
+                    ApplyViewportTransform(_zoomFactor, _translateX + dx, _translateY + dy, showIndicator: false);
                 }
             }
 
@@ -374,7 +433,7 @@ public sealed partial class PlayerElement : UserControl,
                 if (steps != 0.0)
                 {
                     double factor = Math.Pow(WheelZoomStepFactor, steps);
-                    ZoomAt(VlcVideoView.ZoomFactor * factor, pointer.Position);
+                    ZoomAt(_zoomFactor * factor, pointer.Position);
                 }
 
                 e.Handled = true;
@@ -428,7 +487,7 @@ public sealed partial class PlayerElement : UserControl,
             return;
         }
 
-        double oldZoom = VlcVideoView.ZoomFactor;
+        double oldZoom = _zoomFactor;
         if (targetZoom < oldZoom && targetZoom < ZoomSnapToMinThreshold)
         {
             targetZoom = MinZoomFactor;
@@ -442,29 +501,121 @@ public sealed partial class PlayerElement : UserControl,
         }
 
         double ratio = newZoom / oldZoom;
-        double newPanX = anchor.X - ((anchor.X - VlcVideoView.PanX) * ratio);
-        double newPanY = anchor.Y - ((anchor.Y - VlcVideoView.PanY) * ratio);
-        ApplyViewportTransform(newZoom, newPanX, newPanY, showIndicator: true);
+        double newTranslateX = anchor.X - ((anchor.X - _translateX) * ratio);
+        double newTranslateY = anchor.Y - ((anchor.Y - _translateY) * ratio);
+        ApplyViewportTransform(newZoom, newTranslateX, newTranslateY, showIndicator: true);
     }
 
-    private void ApplyViewportTransform(double zoom, double panX, double panY, bool showIndicator)
+    private void UpdateVideoPanelSize()
     {
-        double clampedZoom = Math.Clamp(zoom, MinZoomFactor, MaxZoomFactor);
-        double clampedPanX = 0.0;
-        double clampedPanY = 0.0;
+        double targetDipW;
+        double targetDipH;
 
-        if (clampedZoom > MinZoomFactor)
+        if (double.IsFinite(_naturalVideoSize.Width) && double.IsFinite(_naturalVideoSize.Height) &&
+            _naturalVideoSize.Width > 0.0 && _naturalVideoSize.Height > 0.0)
         {
-            double width = GetViewportWidth();
-            double height = GetViewportHeight();
-            double minPanX = width * (1.0 - clampedZoom);
-            double minPanY = height * (1.0 - clampedZoom);
-            clampedPanX = Math.Clamp(panX, minPanX, 0.0);
-            clampedPanY = Math.Clamp(panY, minPanY, 0.0);
+            double dpiScale = VlcVideoView.DpiScale;
+            if (!double.IsFinite(dpiScale) || dpiScale <= 0.0)
+            {
+                dpiScale = 1.0;
+            }
+
+            double longEdge = Math.Max(_naturalVideoSize.Width, _naturalVideoSize.Height);
+            double clampedLongEdge = Math.Clamp(longEdge, MinSwapChainLongEdge, MaxSwapChainLongEdge);
+            double scaleToTarget = clampedLongEdge / longEdge;
+            double targetPhysW = Math.Max(1.0, Math.Round(_naturalVideoSize.Width * scaleToTarget));
+            double targetPhysH = Math.Max(1.0, Math.Round(_naturalVideoSize.Height * scaleToTarget));
+            targetDipW = targetPhysW / dpiScale;
+            targetDipH = targetPhysH / dpiScale;
+        }
+        else
+        {
+            targetDipW = GetViewportWidth();
+            targetDipH = GetViewportHeight();
+            if (targetDipW <= 0.0 || targetDipH <= 0.0)
+            {
+                return;
+            }
         }
 
-        VlcVideoView.SetViewportTransform(clampedZoom, clampedPanX, clampedPanY);
-        UpdateViewportClip(clampedZoom > MinZoomFactor);
+        if (double.IsNaN(VlcVideoView.Width) || double.IsNaN(VlcVideoView.Height) ||
+            Math.Abs(VlcVideoView.Width - targetDipW) > PanelSizeChangeTolerance ||
+            Math.Abs(VlcVideoView.Height - targetDipH) > PanelSizeChangeTolerance)
+        {
+            VlcVideoView.Width = targetDipW;
+            VlcVideoView.Height = targetDipH;
+        }
+
+        _panelSize = new Size(VlcVideoView.Width, VlcVideoView.Height);
+    }
+
+    private void ApplyCenteredFitTransform()
+    {
+        ApplyViewportTransform(MinZoomFactor, 0.0, 0.0, showIndicator: false);
+    }
+
+    private void ReapplyViewportTransform(bool preserveCenter, double uCenter, double vCenter)
+    {
+        double viewportW = GetViewportWidth();
+        double viewportH = GetViewportHeight();
+        double panelW = GetPanelWidth();
+        double panelH = GetPanelHeight();
+
+        if (viewportW <= 0.0 || viewportH <= 0.0 || panelW <= 0.0 || panelH <= 0.0)
+        {
+            return;
+        }
+
+        if (preserveCenter && _zoomFactor > MinZoomFactor)
+        {
+            double fitScale = Math.Min(viewportW / panelW, viewportH / panelH);
+            double scaledW = panelW * fitScale * _zoomFactor;
+            double scaledH = panelH * fitScale * _zoomFactor;
+            double tx = (viewportW * 0.5) - (uCenter * scaledW);
+            double ty = (viewportH * 0.5) - (vCenter * scaledH);
+            ApplyViewportTransform(_zoomFactor, tx, ty, showIndicator: false);
+            return;
+        }
+
+        ApplyViewportTransform(_zoomFactor, 0.0, 0.0, showIndicator: false);
+    }
+
+    private void ApplyViewportTransform(double zoom, double translateX, double translateY, bool showIndicator)
+    {
+        double clampedZoom = Math.Clamp(zoom, MinZoomFactor, MaxZoomFactor);
+        _zoomFactor = clampedZoom;
+
+        double viewportW = GetViewportWidth();
+        double viewportH = GetViewportHeight();
+        double panelW = GetPanelWidth();
+        double panelH = GetPanelHeight();
+
+        if (viewportW > 0.0 && viewportH > 0.0 && panelW > 0.0 && panelH > 0.0)
+        {
+            double fitScale = Math.Min(viewportW / panelW, viewportH / panelH);
+            double compositeScale = fitScale * clampedZoom;
+            double scaledW = panelW * compositeScale;
+            double scaledH = panelH * compositeScale;
+
+            double clampedTx = scaledW <= viewportW
+                ? (viewportW - scaledW) * 0.5
+                : Math.Clamp(translateX, viewportW - scaledW, 0.0);
+            double clampedTy = scaledH <= viewportH
+                ? (viewportH - scaledH) * 0.5
+                : Math.Clamp(translateY, viewportH - scaledH, 0.0);
+
+            _translateX = clampedTx;
+            _translateY = clampedTy;
+            VlcVideoView.SetViewportTransform(compositeScale, clampedTx, clampedTy, clampedZoom);
+        }
+        else
+        {
+            _translateX = 0.0;
+            _translateY = 0.0;
+            VlcVideoView.SetViewportTransform(clampedZoom, 0.0, 0.0, clampedZoom);
+        }
+
+        UpdateViewportClip();
 
         if (showIndicator)
         {
@@ -472,20 +623,77 @@ public sealed partial class PlayerElement : UserControl,
         }
     }
 
-    private void UpdateViewportClip(bool isZoomed)
+    private bool TryGetNormalizedViewportCenter(
+        double viewportW,
+        double viewportH,
+        double panelW,
+        double panelH,
+        out double uCenter,
+        out double vCenter)
     {
-        if (isZoomed)
+        if (viewportW <= 0.0 || viewportH <= 0.0 || panelW <= 0.0 || panelH <= 0.0)
         {
-            _viewportClipGeometry.Rect = new Rect(0, 0, GetViewportWidth(), GetViewportHeight());
-            if (!ReferenceEquals(VideoViewportClip.Clip, _viewportClipGeometry))
-            {
-                VideoViewportClip.Clip = _viewportClipGeometry;
-            }
+            uCenter = 0.5;
+            vCenter = 0.5;
+            return false;
         }
-        else if (VideoViewportClip.Clip is not null)
+
+        double fitScale = Math.Min(viewportW / panelW, viewportH / panelH);
+        double scaledW = panelW * fitScale * _zoomFactor;
+        double scaledH = panelH * fitScale * _zoomFactor;
+        if (scaledW <= 0.0 || scaledH <= 0.0)
         {
-            VideoViewportClip.Clip = null;
+            uCenter = 0.5;
+            vCenter = 0.5;
+            return false;
         }
+
+        uCenter = ((viewportW * 0.5) - _translateX) / scaledW;
+        vCenter = ((viewportH * 0.5) - _translateY) / scaledH;
+        return double.IsFinite(uCenter) && double.IsFinite(vCenter);
+    }
+
+    private void UpdateViewportClip()
+    {
+        _viewportClipGeometry.Rect = new Rect(0, 0, GetViewportWidth(), GetViewportHeight());
+        if (!ReferenceEquals(VideoViewportClip.Clip, _viewportClipGeometry))
+        {
+            VideoViewportClip.Clip = _viewportClipGeometry;
+        }
+    }
+
+    private double GetPanelWidth()
+    {
+        if (double.IsFinite(_panelSize.Width) && _panelSize.Width > 0)
+        {
+            return _panelSize.Width;
+        }
+
+        if (double.IsFinite(VlcVideoView.Width) && VlcVideoView.Width > 0)
+        {
+            return VlcVideoView.Width;
+        }
+
+        return double.IsFinite(VlcVideoView.ActualWidth) && VlcVideoView.ActualWidth > 0
+            ? VlcVideoView.ActualWidth
+            : 0.0;
+    }
+
+    private double GetPanelHeight()
+    {
+        if (double.IsFinite(_panelSize.Height) && _panelSize.Height > 0)
+        {
+            return _panelSize.Height;
+        }
+
+        if (double.IsFinite(VlcVideoView.Height) && VlcVideoView.Height > 0)
+        {
+            return VlcVideoView.Height;
+        }
+
+        return double.IsFinite(VlcVideoView.ActualHeight) && VlcVideoView.ActualHeight > 0
+            ? VlcVideoView.ActualHeight
+            : 0.0;
     }
 
     private double GetViewportWidth()

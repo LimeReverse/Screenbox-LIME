@@ -40,25 +40,54 @@ public partial class VideoView : SwapChainPanel
     private int _lastAppliedSwapChainHeight;
     private double _lastAppliedMatrixScaleX;
     private double _lastAppliedMatrixScaleY;
+    private double _lastNotifiedDpiScale;
     private static readonly Guid SWAPCHAIN_WIDTH = new("f1b59347-1643-411a-ad6b-c780177a06b6");
     private static readonly Guid SWAPCHAIN_HEIGHT = new("6ea976a0-9d60-4bb7-a5a9-7dd1187fc9bd");
 
     /// <summary>
-    /// Gets the current GPU viewport zoom factor (<c>1.0</c> = 100%).
+    /// Gets the current logical viewport zoom factor (<c>1.0</c> = 100%).
     /// </summary>
     public double ZoomFactor { get; private set; } = 1.0;
 
     /// <summary>
-    /// Gets the current horizontal viewport pan offset in DIPs.
+    /// Gets the total DirectComposition scale factor currently applied to the swap chain panel
+    /// (<c>fitScale * ZoomFactor</c>).
+    /// </summary>
+    public double CompositeScale { get; private set; } = 1.0;
+
+    /// <summary>
+    /// Gets the current horizontal viewport translation offset in DIPs.
     /// </summary>
     public double PanX { get; private set; }
 
     /// <summary>
-    /// Gets the current vertical viewport pan offset in DIPs.
+    /// Gets the current vertical viewport translation offset in DIPs.
     /// </summary>
     public double PanY { get; private set; }
 
+    /// <summary>
+    /// Gets the current display DPI scale factor (raw pixels per view pixel).
+    /// </summary>
+    public double DpiScale
+    {
+        get
+        {
+            double displayScale = TryGetDisplayScale();
+            if (displayScale > 0)
+            {
+                return displayScale;
+            }
+
+            return double.IsFinite(_lastBaseScaleX) && _lastBaseScaleX > 0 ? _lastBaseScaleX : 1.0;
+        }
+    }
+
     public event EventHandler<VideoViewInitializedEventArgs>? Initialized;
+
+    /// <summary>
+    /// Occurs when the display DPI scale factor changes for the view hosting this control.
+    /// </summary>
+    public event EventHandler? DpiScaleChanged;
 
     public static readonly DependencyProperty MediaPlayerProperty = DependencyProperty.Register(
         nameof(MediaPlayer), typeof(MediaPlayer), typeof(VideoView), new PropertyMetadata(null));
@@ -75,6 +104,7 @@ public partial class VideoView : SwapChainPanel
         {
             AttachDisplayInformation();
             ApplyViewportTransform();
+            NotifyDpiScaleIfChanged();
         };
         SizeChanged += (s, e) =>
         {
@@ -98,6 +128,8 @@ public partial class VideoView : SwapChainPanel
             {
                 CreateSwapChain();
             }
+
+            NotifyDpiScaleIfChanged();
         };
         Unloaded += (s, e) =>
         {
@@ -111,8 +143,9 @@ public partial class VideoView : SwapChainPanel
     /// </summary>
     /// <remarks>
     /// Uses <see cref="UIElement.Scale"/> and <see cref="UIElement.Translation"/> rather than
-    /// <see cref="IDXGISwapChain2.MatrixTransform"/> so that zoom and pan update at native
-    /// display refresh rate identically whether video playback is playing or paused.
+    /// <see cref="IDXGISwapChain2.MatrixTransform"/> so that zoom, pan, and viewport fit updates
+    /// run at native display refresh rate identically whether video playback is playing or paused,
+    /// without resizing the underlying DXGI swap chain.
     /// </remarks>
     /// <param name="zoom">The zoom factor; values less than or equal to <c>1.0</c> reset zoom and pan.</param>
     /// <param name="panX">The horizontal translation offset in DIPs.</param>
@@ -121,16 +154,27 @@ public partial class VideoView : SwapChainPanel
     {
         if (!double.IsFinite(zoom) || zoom <= 1.0)
         {
-            ZoomFactor = 1.0;
-            PanX = 0.0;
-            PanY = 0.0;
+            SetViewportTransform(1.0, 0.0, 0.0, 1.0);
+            return;
         }
-        else
-        {
-            ZoomFactor = zoom;
-            PanX = double.IsFinite(panX) ? panX : 0.0;
-            PanY = double.IsFinite(panY) ? panY : 0.0;
-        }
+
+        SetViewportTransform(zoom, panX, panY, zoom);
+    }
+
+    /// <summary>
+    /// Applies a GPU-composited viewport scale and translation transform via DirectComposition
+    /// while keeping the logical user zoom factor tracked separately from viewport fit scaling.
+    /// </summary>
+    /// <param name="compositeScale">The total DirectComposition scale factor (<c>fitScale * zoomFactor</c>).</param>
+    /// <param name="translateX">The horizontal translation offset in DIPs.</param>
+    /// <param name="translateY">The vertical translation offset in DIPs.</param>
+    /// <param name="zoomFactor">The logical user zoom factor (<c>1.0</c> = 100%).</param>
+    public void SetViewportTransform(double compositeScale, double translateX, double translateY, double zoomFactor)
+    {
+        CompositeScale = double.IsFinite(compositeScale) && compositeScale > 0.0 ? compositeScale : 1.0;
+        ZoomFactor = double.IsFinite(zoomFactor) && zoomFactor >= 1.0 ? zoomFactor : 1.0;
+        PanX = double.IsFinite(translateX) ? translateX : 0.0;
+        PanY = double.IsFinite(translateY) ? translateY : 0.0;
 
         ApplyViewportTransform();
     }
@@ -140,13 +184,13 @@ public partial class VideoView : SwapChainPanel
     /// </summary>
     public void ResetViewportTransform()
     {
-        SetViewportTransform(1.0, 0.0, 0.0);
+        SetViewportTransform(1.0, 0.0, 0.0, 1.0);
     }
 
     private void ApplyViewportTransform()
     {
         CenterPoint = Vector3.Zero;
-        float scale = (float)ZoomFactor;
+        float scale = (float)CompositeScale;
         Scale = new Vector3(scale, scale, 1.0f);
         Translation = new Vector3((float)PanX, (float)PanY, 0.0f);
     }
@@ -185,7 +229,34 @@ public partial class VideoView : SwapChainPanel
         if (_loaded)
         {
             TryExecuteUpdate(UpdateScale);
+        }
+
+        NotifyDpiScaleIfChanged();
+
+        if (_loaded)
+        {
             TryExecuteUpdate(UpdateSize);
+        }
+    }
+
+    private void NotifyDpiScaleIfChanged()
+    {
+        double currentDpi = DpiScale;
+        if (!double.IsFinite(currentDpi) || currentDpi <= 0.0)
+        {
+            return;
+        }
+
+        if (Math.Abs(currentDpi - _lastNotifiedDpiScale) < 1e-4)
+        {
+            return;
+        }
+
+        bool hadPrevious = _lastNotifiedDpiScale > 0.0;
+        _lastNotifiedDpiScale = currentDpi;
+        if (hadPrevious)
+        {
+            DpiScaleChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -388,7 +459,7 @@ public partial class VideoView : SwapChainPanel
             return true;
         }
 
-        if (ZoomFactor > 1.0 &&
+        if ((ZoomFactor > 1.0 || Math.Abs(CompositeScale - 1.0) > 1e-4) &&
             double.IsFinite(_lastBaseScaleX) && double.IsFinite(_lastBaseScaleY) &&
             _lastBaseScaleX > 0 && _lastBaseScaleY > 0)
         {
