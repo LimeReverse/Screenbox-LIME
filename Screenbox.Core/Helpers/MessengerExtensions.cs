@@ -189,7 +189,7 @@ public static class MessengerExtensions
     public static void SendSeekWithStatus(this IMessenger messenger, TimeSpan amount)
     {
         PositionChangedResult result =
-            messenger.Send(new ChangeTimeRequestMessage(amount, true, false));
+            messenger.Send(new ChangeTimeRequestMessage(amount, true, true));
 
         TimeSpan offset = result.NewPosition - result.OriginalPosition;
         var sb = new StringBuilder(16);

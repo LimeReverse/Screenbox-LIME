@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using LibVLCSharp.Shared;
 using Screenbox.Core.Events;
@@ -64,7 +65,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
         get => _position;
         set
         {
-            if (VlcPlayer.Length < 0) return;
+            if (_isDisposed || VlcPlayer.Length < 0) return;
             if (value < TimeSpan.Zero) value = TimeSpan.Zero;
             if (value > NaturalDuration) value = NaturalDuration;
             if (VlcPlayer.State == VLCState.Ended)
@@ -81,7 +82,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
             TimeSpan oldValue = _position;
             _position = value;
             long ms = (long)value.TotalMilliseconds;
-            VlcPlayer.Time = ms;
+            EnqueueSeek(ms);
             // Position changed will not fire if the player is paused
             // TODO: Check for more problematic states
             if (PlaybackState is MediaPlaybackState.Paused)
@@ -231,6 +232,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
             IPlaybackItem? oldValue = _playbackItem;
             if (value == null)
             {
+                CancelPendingSeek();
                 VlcPlayer.Stop();
                 if (_playbackItem != null) RemoveItemHandlers(_playbackItem);
                 _playbackItem = null;
@@ -240,6 +242,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
                 if (value is not VlcPlaybackItem vlcItem)
                     throw new NotSupportedException("Only VlcPlaybackItem is supported by VlcMediaPlayer.");
 
+                CancelPendingSeek();
                 if (_playbackItem != null) RemoveItemHandlers(_playbackItem);
                 _playbackItem = vlcItem;
                 RegisterItemHandlers(_playbackItem);
@@ -268,11 +271,17 @@ public sealed class VlcMediaPlayer : IMediaPlayer
     internal LibVLC LibVlc { get; }
 
     private const long MaxSupportedMilliseconds = long.MaxValue / TimeSpan.TicksPerMillisecond;
+    private const long NoPendingSeek = -1;
     private readonly Rect _defaultSourceRect;
+    private readonly object _disposeLock = new();
     private ChapterCue? _chapter;
     private Rect _normalizedSourceRect;
     private bool _readyToPlay;
     private bool _updateMediaProperties;
+    private volatile bool _isDisposed;
+    private int _seekGeneration;
+    private long _pendingSeekMs = NoPendingSeek;
+    private int _seekWorkerRunning;
     private TimeSpan _naturalDuration;
     private TimeSpan _position;
     private MediaPlaybackState _playbackState;
@@ -317,6 +326,12 @@ public sealed class VlcMediaPlayer : IMediaPlayer
     private void VlcPlayer_TimeChanged(object? sender, MediaPlayerTimeChangedEventArgs e)
     {
         if (e.Time < 0)
+        {
+            return;
+        }
+
+        // Ignore stale native time ticks emitted while a newer user seek is queued or in flight.
+        if (Volatile.Read(ref _pendingSeekMs) != NoPendingSeek || Volatile.Read(ref _seekWorkerRunning) != 0)
         {
             return;
         }
@@ -503,7 +518,18 @@ public sealed class VlcMediaPlayer : IMediaPlayer
 
     public void Close()
     {
-        VlcPlayer.Dispose();
+        CancelPendingSeek();
+        MediaDevice.DefaultAudioRenderDeviceChanged -= MediaDevice_DefaultAudioRenderDeviceChanged;
+        lock (_disposeLock)
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            _isDisposed = true;
+            VlcPlayer.Dispose();
+        }
     }
 
     public void Pause()
@@ -523,7 +549,10 @@ public sealed class VlcMediaPlayer : IMediaPlayer
         else
         {
             if (VlcPlayer.State == VLCState.Ended)
+            {
+                CancelPendingSeek();
                 VlcPlayer.Stop();
+            }
 
             VlcPlayer.Play();
         }
@@ -536,6 +565,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
 
     public void StepForwardOneFrame()
     {
+        CancelPendingSeek();
         VlcPlayer.NextFrame();
         var newValue = TimeSpan.FromTicks(VlcPlayer.Time * TimeSpan.TicksPerMillisecond);
         if (newValue != _position)
@@ -551,6 +581,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
         if (_playbackItem?.Media is null || _playbackItem.Chapters.Count == 0)
             return false;
 
+        CancelPendingSeek();
         VlcPlayer.NextChapter();
         return true;
     }
@@ -560,6 +591,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
         if (_playbackItem?.Media is null || _playbackItem.Chapters.Count == 0)
             return false;
 
+        CancelPendingSeek();
         VlcPlayer.PreviousChapter();
         return true;
     }
@@ -569,8 +601,77 @@ public sealed class VlcMediaPlayer : IMediaPlayer
         return VlcPlayer.TakeSnapshot(0, destinationFolderPath, width, height);
     }
 
+    private void EnqueueSeek(long targetMs)
+    {
+        Interlocked.Exchange(ref _pendingSeekMs, targetMs);
+        if (Interlocked.CompareExchange(ref _seekWorkerRunning, 1, 0) != 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(DrainPendingSeeks);
+    }
+
+    private void CancelPendingSeek()
+    {
+        Interlocked.Increment(ref _seekGeneration);
+        Interlocked.Exchange(ref _pendingSeekMs, NoPendingSeek);
+    }
+
+    private void DrainPendingSeeks()
+    {
+        while (true)
+        {
+            try
+            {
+                while (!_isDisposed)
+                {
+                    int generation = Volatile.Read(ref _seekGeneration);
+                    long targetMs = Interlocked.Exchange(ref _pendingSeekMs, NoPendingSeek);
+                    if (targetMs == NoPendingSeek)
+                    {
+                        break;
+                    }
+
+                    lock (_disposeLock)
+                    {
+                        if (_isDisposed || generation != Volatile.Read(ref _seekGeneration))
+                        {
+                            continue;
+                        }
+
+                        VlcPlayer.Time = targetMs;
+                    }
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                // Safe to ignore when the underlying LibVLC player is torn down mid-seek.
+                Interlocked.Exchange(ref _pendingSeekMs, NoPendingSeek);
+            }
+            catch (Exception)
+            {
+                // Ignore transient native seek failures during teardown/item transitions.
+                Interlocked.Exchange(ref _pendingSeekMs, NoPendingSeek);
+            }
+
+            Interlocked.Exchange(ref _seekWorkerRunning, 0);
+
+            if (_isDisposed || Volatile.Read(ref _pendingSeekMs) == NoPendingSeek)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _seekWorkerRunning, 1, 0) != 0)
+            {
+                return;
+            }
+        }
+    }
+
     private void Replay()
     {
+        CancelPendingSeek();
         VlcPlayer.Stop();
         VlcPlayer.Play();
     }

@@ -1,4 +1,8 @@
 using System;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Screenbox.Core.Contexts;
 using Screenbox.Core.Enums;
@@ -6,6 +10,7 @@ using Windows.ApplicationModel;
 using Windows.Foundation;
 using Windows.Foundation.Metadata;
 using Windows.Graphics.Display;
+using Windows.Storage;
 using Windows.UI.Core;
 using Windows.UI.ViewManagement;
 using Windows.UI.WindowManagement;
@@ -21,6 +26,8 @@ public sealed class WindowService : IWindowService
     public bool IsPinned => _windowContext.IsPinned;
 
     private readonly WindowContext _windowContext;
+    private readonly SemaphoreSlim _pinLock = new(1, 1);
+    private int _pinSequence;
     private CoreCursor? _cursor;
 
     public WindowService(WindowContext windowContext)
@@ -42,6 +49,11 @@ public sealed class WindowService : IWindowService
         if (view.TryEnterFullScreenMode())
         {
             _windowContext.ViewMode = WindowViewMode.FullScreen;
+            if (_windowContext.IsPinned)
+            {
+                _ = TrySetPinnedAsync(false);
+            }
+
             return true;
         }
 
@@ -96,20 +108,130 @@ public sealed class WindowService : IWindowService
             return false;
         }
 
-        if (pinned && _windowContext.ViewMode == WindowViewMode.FullScreen)
-        {
-            ExitFullScreen();
-        }
-        else if (pinned && _windowContext.ViewMode == WindowViewMode.Compact)
-        {
-            await TryExitCompactLayoutAsync();
-        }
-
+        await _pinLock.WaitAsync();
         try
         {
+            if (pinned && _windowContext.ViewMode == WindowViewMode.FullScreen)
+            {
+                ExitFullScreen();
+                ApplicationView view = ApplicationView.GetForCurrentView();
+                for (int i = 0; i < 10 && view.IsFullScreenMode; i++)
+                {
+                    await Task.Delay(30);
+                }
+
+                await Task.Delay(80);
+            }
+            else if (pinned && _windowContext.ViewMode == WindowViewMode.Compact)
+            {
+                await TryExitCompactLayoutAsync();
+            }
+
+            int pid = Environment.ProcessId;
+            int seq = Interlocked.Increment(ref _pinSequence);
+            string localFolderPath = ApplicationData.Current.LocalFolder.Path;
+            string cmdPath = Path.Combine(localFolderPath, "lime_pin_cmd.txt");
+            string ackPath = Path.Combine(localFolderPath, $"lime_pin_ack_{pid}.txt");
+
+            WritePinCommand(cmdPath, pid, seq, pinned);
+
             await FullTrustProcessLauncher.LaunchFullTrustProcessForCurrentAppAsync(pinned ? "Pin" : "Unpin");
-            _windowContext.IsPinned = pinned;
+
+            bool? verifiedTopMost = await WaitForPinAckAsync(ackPath, seq, TimeSpan.FromMilliseconds(3500));
+            if (verifiedTopMost.HasValue)
+            {
+                _windowContext.IsPinned = verifiedTopMost.Value;
+                return verifiedTopMost.Value == pinned;
+            }
+
+            return false;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        finally
+        {
+            _pinLock.Release();
+        }
+    }
+
+    private static void WritePinCommand(string cmdPath, int pid, int seq, bool pinned)
+    {
+        string tempPath = $"{cmdPath}.{pid}.{seq}.tmp";
+        string payload = string.Create(CultureInfo.InvariantCulture, $"{pid}|{seq}|{(pinned ? 1 : 0)}");
+
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            try
+            {
+                File.WriteAllText(tempPath, payload, Encoding.UTF8);
+                File.Move(tempPath, cmdPath, overwrite: true);
+                return;
+            }
+            catch (IOException) when (attempt < 3)
+            {
+                Thread.Sleep(15);
+            }
+        }
+    }
+
+    private static async Task<bool?> WaitForPinAckAsync(string ackPath, int expectedSeq, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (TryReadPinAck(ackPath, expectedSeq, out bool actualTopMost))
+            {
+                return actualTopMost;
+            }
+
+            await Task.Delay(25);
+        }
+
+        return TryReadPinAck(ackPath, expectedSeq, out bool finalTopMost) ? finalTopMost : null;
+    }
+
+    private static bool TryReadPinAck(string ackPath, int expectedSeq, out bool actualTopMost)
+    {
+        actualTopMost = false;
+        try
+        {
+            if (!File.Exists(ackPath))
+            {
+                return false;
+            }
+
+            string text;
+            using (FileStream fs = new(ackPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (StreamReader reader = new(fs, Encoding.UTF8))
+            {
+                text = reader.ReadToEnd().Trim();
+            }
+
+            string[] parts = text.Split('|');
+            if (parts.Length < 2)
+            {
+                return false;
+            }
+
+            if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int ackSeq)
+                || ackSeq != expectedSeq)
+            {
+                return false;
+            }
+
+            if (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int stateVal))
+            {
+                return false;
+            }
+
+            actualTopMost = stateVal != 0;
             return true;
+        }
+        catch (IOException)
+        {
+            return false;
         }
         catch (Exception)
         {

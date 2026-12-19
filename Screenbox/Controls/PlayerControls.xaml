@@ -317,6 +317,13 @@
         </ResourceDictionary>
     </UserControl.Resources>
 
+    <UserControl.KeyboardAccelerators>
+        <KeyboardAccelerator
+            Key="M"
+            Invoked="HiddenPinKeyboardAccelerator_OnInvoked"
+            Modifiers="Control" />
+    </UserControl.KeyboardAccelerators>
+
     <Grid
         Padding="{x:Bind Padding, Mode=OneWay}"
         Background="{x:Bind Background, Mode=OneWay}"

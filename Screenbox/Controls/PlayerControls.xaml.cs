@@ -135,6 +135,15 @@ public sealed partial class PlayerControls : UserControl
         args.Handled = true;
     }
 
+    private void HiddenPinKeyboardAccelerator_OnInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (!ViewModel.ShowPinButton && !CompactOverlayMenuItemKeyboardAccelerator.IsEnabled)
+        {
+            ViewModel.TogglePinCommand.Execute(null);
+            args.Handled = true;
+        }
+    }
+
     [DynamicWindowsRuntimeCast(typeof(SelectorItem))]
     private void PreviousNextKeyboardAccelerator_OnInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {

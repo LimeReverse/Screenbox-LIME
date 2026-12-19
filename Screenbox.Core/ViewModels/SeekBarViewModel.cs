@@ -63,6 +63,7 @@ public sealed partial class SeekBarViewModel :
     private readonly DispatcherQueueTimer _bufferingTimer;
     private readonly DispatcherQueueTimer _seekTimer;
     private readonly DispatcherQueueTimer _originalPositionTimer;
+    private readonly DispatcherQueueTimer _chapterTimer;
     private readonly IPlaybackProgressTracker _playbackProgressTracker;
     private TimeSpan _originalPosition;
     private TimeSpan _lastTrackedPosition;
@@ -81,6 +82,8 @@ public sealed partial class SeekBarViewModel :
         _seekTimer = _dispatcherQueue.CreateTimer();
         _originalPositionTimer = _dispatcherQueue.CreateTimer();
         _originalPositionTimer.IsRepeating = false;
+        _chapterTimer = _dispatcherQueue.CreateTimer();
+        _chapterTimer.IsRepeating = false;
         ShouldShowPreview = true;
         ShouldHandleKeyDown = true;
 
@@ -336,7 +339,7 @@ public sealed partial class SeekBarViewModel :
         if (!IsSeekable || MediaPlayer == null) return;
         if (debounce)
         {
-            _seekTimer.Debounce(() => MediaPlayer.Position = position, TimeSpan.FromMilliseconds(50));
+            _seekTimer.Debounce(() => MediaPlayer.Position = position, TimeSpan.FromMilliseconds(75));
         }
         else
         {
@@ -369,6 +372,7 @@ public sealed partial class SeekBarViewModel :
     private void OnPlaybackItemChanged(IMediaPlayer sender, object? args)
     {
         _seekTimer.Stop();
+        _chapterTimer.Stop();
         if (sender.PlaybackItem == null)
         {
             _dispatcherQueue.TryEnqueue(() =>
@@ -417,8 +421,8 @@ public sealed partial class SeekBarViewModel :
 
     private void OnChapterChanged(IMediaPlayer sender, ValueChangedEventArgs<ChapterCue?> args)
     {
-        // Small delay to prevent boundary retriggers.
-        _originalPositionTimer.Debounce(() =>
+        // Small delay to prevent boundary retriggers without clobbering _originalPositionTimer.
+        _chapterTimer.Debounce(() =>
         {
             CurrentChapterCue = args.NewValue;
         }, TimeSpan.FromMilliseconds(100));

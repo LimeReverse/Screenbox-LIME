@@ -74,7 +74,7 @@ public sealed partial class PlayerService : IPlayerService
     {
         if (player is VlcMediaPlayer vlcMediaPlayer)
         {
-            vlcMediaPlayer.VlcPlayer.Dispose();
+            vlcMediaPlayer.Close();
             vlcMediaPlayer.LibVlc.Dispose();
         }
     }
@@ -187,7 +187,7 @@ public sealed partial class PlayerService : IPlayerService
 
     private LibVLC InitializeLibVlc(string[] swapChainOptions)
     {
-        List<string> options = new(swapChainOptions.Length + 4)
+        List<string> options = new(swapChainOptions.Length + 6)
         {
 #if DEBUG
             "--verbose=3",
@@ -196,7 +196,9 @@ public sealed partial class PlayerService : IPlayerService
 #endif
             "--aout=winstore",
             //"--sout-chromecast-conversion-quality=0",
-            "--no-osd"
+            "--no-osd",
+            "--input-fast-seek",
+            "--file-caching=150"
         };
         options.AddRange(swapChainOptions);
 #if DEBUG
