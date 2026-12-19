@@ -38,8 +38,10 @@ public sealed partial class PlayerPage : Page
     private readonly DispatcherQueueTimer _delayFlyoutOpenTimer;
     private CancellationTokenSource? _animationCancellationTokenSource;
     private CoreWindow? _coreWindow;
+    private DispatcherQueueTimer? _captionExitPollTimer;
     private bool _pointerOverPlayerControls;
     private bool _pointerOverTitleBar;
+    private bool _pointerOverCaptionButtons;
     private bool _startup;
 
     public PlayerPage()
@@ -121,6 +123,7 @@ public sealed partial class PlayerPage : Page
             _coreWindow = CoreWindow.GetForCurrentThread();
             if (_coreWindow is not null)
             {
+                _coreWindow.PointerEntered += CoreWindow_OnPointerEntered;
                 _coreWindow.PointerExited += CoreWindow_OnPointerExited;
             }
         }
@@ -146,22 +149,108 @@ public sealed partial class PlayerPage : Page
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        StopCaptionExitPollTimer();
+
         if (_coreWindow is not null)
         {
+            _coreWindow.PointerEntered -= CoreWindow_OnPointerEntered;
             _coreWindow.PointerExited -= CoreWindow_OnPointerExited;
             _coreWindow = null;
         }
 
         _pointerOverPlayerControls = false;
         _pointerOverTitleBar = false;
+        _pointerOverCaptionButtons = false;
         ViewModel.PointerOverControls = false;
+    }
+
+    private void CoreWindow_OnPointerEntered(CoreWindow sender, PointerEventArgs args)
+    {
+        StopCaptionExitPollTimer();
+        if (_pointerOverCaptionButtons)
+        {
+            _pointerOverCaptionButtons = false;
+            UpdatePointerOverControls();
+        }
     }
 
     private void CoreWindow_OnPointerExited(CoreWindow sender, PointerEventArgs args)
     {
+        Rect bounds = sender.Bounds;
+        Point pt = sender.PointerPosition;
+        double relX = pt.X - bounds.X;
+        double relY = pt.Y - bounds.Y;
+
+        bool inTopCaptionZone = relX >= -2 && relX <= bounds.Width + 2 && relY >= -6 && relY <= 48;
+        bool strictlyInsideWindow = relX >= 4 && relX <= bounds.Width - 4 && relY >= 0 && relY <= bounds.Height - 4;
+
+        if (inTopCaptionZone || strictlyInsideWindow)
+        {
+            // Cursor entered sibling ApplicationFrameTitleBarWindow (— □ ×) or an in-window popup;
+            // keep top bar and caption buttons steady instead of blinking.
+            _pointerOverCaptionButtons = true;
+            UpdatePointerOverControls();
+            ViewModel.ControlsHidden = false;
+            StartCaptionExitPollTimer();
+            return;
+        }
+
+        StopCaptionExitPollTimer();
         _pointerOverPlayerControls = false;
         _pointerOverTitleBar = false;
+        _pointerOverCaptionButtons = false;
         ViewModel.OnPointerExitedWindow();
+    }
+
+    private void StartCaptionExitPollTimer()
+    {
+        if (_captionExitPollTimer is null)
+        {
+            DispatcherQueue? queue = DispatcherQueue.GetForCurrentThread();
+            if (queue is null)
+            {
+                return;
+            }
+
+            _captionExitPollTimer = queue.CreateTimer();
+            _captionExitPollTimer.Interval = TimeSpan.FromMilliseconds(120);
+            _captionExitPollTimer.IsRepeating = true;
+            _captionExitPollTimer.Tick += CaptionExitPollTimer_OnTick;
+        }
+
+        if (!_captionExitPollTimer.IsRunning)
+        {
+            _captionExitPollTimer.Start();
+        }
+    }
+
+    private void StopCaptionExitPollTimer()
+    {
+        _captionExitPollTimer?.Stop();
+    }
+
+    private void CaptionExitPollTimer_OnTick(DispatcherQueueTimer sender, object args)
+    {
+        CoreWindow? cw = _coreWindow;
+        if (cw is null)
+        {
+            StopCaptionExitPollTimer();
+            return;
+        }
+
+        Rect b = cw.Bounds;
+        Point pt = cw.PointerPosition;
+        double relX = pt.X - b.X;
+        double relY = pt.Y - b.Y;
+
+        if (relX < -1 || relX > b.Width + 1 || relY < -2 || relY > b.Height + 1)
+        {
+            StopCaptionExitPollTimer();
+            _pointerOverPlayerControls = false;
+            _pointerOverTitleBar = false;
+            _pointerOverCaptionButtons = false;
+            ViewModel.OnPointerExitedWindow();
+        }
     }
 
     private void PlayerControls_OnPointerEntered(object sender, PointerRoutedEventArgs e)
@@ -190,7 +279,7 @@ public sealed partial class PlayerPage : Page
 
     private void UpdatePointerOverControls()
     {
-        bool isOver = _pointerOverPlayerControls || _pointerOverTitleBar;
+        bool isOver = _pointerOverPlayerControls || _pointerOverTitleBar || _pointerOverCaptionButtons;
         bool wasOver = ViewModel.PointerOverControls;
         ViewModel.PointerOverControls = isOver;
         if (!isOver && wasOver)

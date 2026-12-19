@@ -40,8 +40,12 @@ namespace LimePinHelper
 
         private const uint SwpNoSize = 0x0001;
         private const uint SwpNoMove = 0x0002;
+        private const uint SwpNoZOrder = 0x0004;
         private const uint SwpNoActivate = 0x0010;
+        private const uint SwpShowWindow = 0x0040;
+        private const uint SwpHideWindow = 0x0080;
         private const uint TopMostFlags = SwpNoMove | SwpNoSize | SwpNoActivate;
+        private const uint CaptionVisibilityFlags = SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate;
 
         private const int SwHide = 0;
         private const int SwMinimize = 6;
@@ -53,6 +57,7 @@ namespace LimePinHelper
         private const uint EventSystemForeground = 0x0003;
         private const uint EventSystemMoveSizeEnd = 0x000B;
         private const uint EventSystemMinimizeEnd = 0x0017;
+        private const uint EventObjectShow = 0x8002;
         private const uint WinEventOutOfContext = 0x0000;
         private const uint WinEventSkipOwnProcess = 0x0002;
 
@@ -240,6 +245,7 @@ namespace LimePinHelper
 
             public IntPtr ForegroundHook;
             public IntPtr MoveRestoreHook;
+            public IntPtr CaptionShowHook;
             public WinEventDelegate WinEventCallback;
 
             public IntPtr MessageHwnd;
@@ -672,6 +678,43 @@ namespace LimePinHelper
                 uint dwEventThread,
                 uint dwmsEventTime)
             {
+                if (eventType == EventObjectShow)
+                {
+                    if (state.CaptionCurrentlyHidden
+                        && state.CaptionFeatureEnabled
+                        && !state.CaptionVisible
+                        && idObject == 0
+                        && idChild == 0
+                        && eventHwnd != IntPtr.Zero)
+                    {
+                        bool isCached = state.TitleBarWindows.Contains(eventHwnd);
+                        bool isTargetChild = !isCached
+                            && state.TargetWindow != IntPtr.Zero
+                            && GetAncestor(eventHwnd, GaRoot) == state.TargetWindow
+                            && string.Equals(GetWindowClassName(eventHwnd), TitleBarWindowClass, StringComparison.Ordinal);
+
+                        if (isCached || isTargetChild)
+                        {
+                            if (isTargetChild)
+                            {
+                                RectStruct rect;
+                                if (!GetWindowRect(eventHwnd, out rect)
+                                    || rect.Right - rect.Left <= 0
+                                    || rect.Bottom - rect.Top <= 0)
+                                {
+                                    return;
+                                }
+
+                                state.TitleBarWindows.Add(eventHwnd);
+                            }
+
+                            HideTitleBarWindow(eventHwnd);
+                        }
+                    }
+
+                    return;
+                }
+
                 if (!state.IsPinned)
                 {
                     return;
@@ -794,9 +837,9 @@ namespace LimePinHelper
                         }
                     }
 
-                    // 0% idle CPU when only Kill Switch and/or Caption Auto-Hide are active.
-                    // Keep 500 ms Z-order safety net while pinned (or without a target PID).
-                    uint waitTimeout = (state.IsPinned || processHandle == IntPtr.Zero)
+                    // 0% idle CPU when only Kill Switch and/or visible Caption Auto-Hide are active.
+                    // Keep 500 ms safety net while pinned, caption buttons are hidden, or without a target PID.
+                    uint waitTimeout = (state.IsPinned || state.CaptionCurrentlyHidden || processHandle == IntPtr.Zero)
                         ? 500u
                         : WaitInfinite;
 
@@ -873,6 +916,11 @@ namespace LimePinHelper
                     }
                     else if (waitResult == WaitTimeout)
                     {
+                        if (state.CaptionCurrentlyHidden && state.CaptionFeatureEnabled && !state.CaptionVisible)
+                        {
+                            EnsureHiddenTitleBarWindowsStayHidden(state);
+                        }
+
                         if (state.IsPinned)
                         {
                             if (state.TargetWindow == IntPtr.Zero || !IsWindow(state.TargetWindow))
@@ -1021,19 +1069,61 @@ namespace LimePinHelper
             state.TargetWindow = frameHwnd;
             DiscoverTitleBarWindows(frameHwnd, state.TitleBarWindows);
 
+            bool hidAny = false;
             for (int i = 0; i < state.TitleBarWindows.Count; i++)
             {
                 IntPtr tb = state.TitleBarWindows[i];
                 if (tb != IntPtr.Zero && IsWindow(tb))
                 {
-                    ShowWindow(tb, SwHide);
-                    state.CaptionCurrentlyHidden = true;
+                    HideTitleBarWindow(tb);
+                    hidAny = true;
+                }
+            }
+
+            if (hidAny)
+            {
+                state.CaptionCurrentlyHidden = true;
+                UpdateCaptionHooks(state);
+            }
+        }
+
+        private static void EnsureHiddenTitleBarWindowsStayHidden(ResidentState state)
+        {
+            for (int i = state.TitleBarWindows.Count - 1; i >= 0; i--)
+            {
+                IntPtr tb = state.TitleBarWindows[i];
+                if (tb == IntPtr.Zero || !IsWindow(tb))
+                {
+                    state.TitleBarWindows.RemoveAt(i);
+                    continue;
+                }
+
+                if (IsWindowVisible(tb))
+                {
+                    HideTitleBarWindow(tb);
                 }
             }
         }
 
+        private static void HideTitleBarWindow(IntPtr tb)
+        {
+            SetWindowPos(tb, IntPtr.Zero, 0, 0, 0, 0, CaptionVisibilityFlags | SwpHideWindow);
+            ShowWindow(tb, SwHide);
+        }
+
+        private static void ShowTitleBarWindow(IntPtr tb)
+        {
+            SetWindowPos(tb, IntPtr.Zero, 0, 0, 0, 0, CaptionVisibilityFlags | SwpShowWindow);
+            ShowWindow(tb, SwShowNoActivate);
+        }
+
         private static void RestoreTitleBarWindows(ResidentState state)
         {
+            bool wasHidden = state.CaptionCurrentlyHidden;
+            // CRITICAL: Unhook EVENT_OBJECT_SHOW BEFORE restoring so we never re-hide our own show.
+            state.CaptionCurrentlyHidden = false;
+            UpdateCaptionHooks(state);
+
             if (state.TargetWindow != IntPtr.Zero && IsWindow(state.TargetWindow))
             {
                 DiscoverTitleBarWindows(state.TargetWindow, state.TitleBarWindows);
@@ -1056,13 +1146,34 @@ namespace LimePinHelper
                     continue;
                 }
 
-                if (state.CaptionCurrentlyHidden || !IsWindowVisible(tb))
+                if (wasHidden || !IsWindowVisible(tb))
                 {
-                    ShowWindow(tb, SwShowNoActivate);
+                    ShowTitleBarWindow(tb);
                 }
             }
+        }
 
-            state.CaptionCurrentlyHidden = false;
+        private static void UpdateCaptionHooks(ResidentState state)
+        {
+            if (state.CaptionCurrentlyHidden && state.CaptionFeatureEnabled && !state.CaptionVisible)
+            {
+                if (state.CaptionShowHook == IntPtr.Zero && state.WinEventCallback != null)
+                {
+                    state.CaptionShowHook = SetWinEventHook(
+                        EventObjectShow,
+                        EventObjectShow,
+                        IntPtr.Zero,
+                        state.WinEventCallback,
+                        0,
+                        0,
+                        WinEventOutOfContext | WinEventSkipOwnProcess);
+                }
+            }
+            else if (state.CaptionShowHook != IntPtr.Zero)
+            {
+                UnhookWinEvent(state.CaptionShowHook);
+                state.CaptionShowHook = IntPtr.Zero;
+            }
         }
 
         private static void DiscoverTitleBarWindows(IntPtr frameHwnd, List<IntPtr> cache)

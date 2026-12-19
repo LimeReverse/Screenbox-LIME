@@ -43,6 +43,7 @@ public sealed class WindowService : IWindowService
     private int _lastHandledKillTriggerSeq;
     private bool _killSwitchWasEnabled;
     private bool _captionHelperStarted;
+    private bool? _lastAppliedTitleBarIsLight;
     private bool? _lastCaptionFeatureEnabled;
     private bool? _lastCaptionVisible;
     private FileSystemWatcher? _killTriggerWatcher;
@@ -237,6 +238,8 @@ public sealed class WindowService : IWindowService
 
         bool effectiveVisible = !autoHideEnabled || visible;
         bool shouldLaunchHelper = false;
+        bool? prevFeatureEnabled;
+        bool? prevVisible;
 
         lock (_captionSync)
         {
@@ -252,6 +255,8 @@ public sealed class WindowService : IWindowService
                 return;
             }
 
+            prevFeatureEnabled = _lastCaptionFeatureEnabled;
+            prevVisible = _lastCaptionVisible;
             _lastCaptionFeatureEnabled = autoHideEnabled;
             _lastCaptionVisible = effectiveVisible;
 
@@ -283,9 +288,11 @@ public sealed class WindowService : IWindowService
         }
         catch (Exception)
         {
-            if (shouldLaunchHelper)
+            lock (_captionSync)
             {
-                lock (_captionSync)
+                _lastCaptionFeatureEnabled = prevFeatureEnabled;
+                _lastCaptionVisible = prevVisible;
+                if (shouldLaunchHelper)
                 {
                     _captionHelperStarted = false;
                 }
@@ -308,12 +315,17 @@ public sealed class WindowService : IWindowService
         }
     }
 
-    private static void ApplyNormalTitleBarThemeColors()
+    private void ApplyNormalTitleBarThemeColors()
     {
         try
         {
-            ApplicationViewTitleBar titleBar = ApplicationView.GetForCurrentView().TitleBar;
             bool isLight = IsLightTheme();
+            if (_lastAppliedTitleBarIsLight == isLight)
+            {
+                return;
+            }
+
+            ApplicationViewTitleBar titleBar = ApplicationView.GetForCurrentView().TitleBar;
 
             titleBar.ButtonBackgroundColor = Colors.Transparent;
             titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
@@ -336,6 +348,8 @@ public sealed class WindowService : IWindowService
                 titleBar.ButtonPressedForegroundColor = Color.FromArgb(0xC5, 0xFF, 0xFF, 0xFF);
                 titleBar.ButtonPressedBackgroundColor = Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF);
             }
+
+            _lastAppliedTitleBarIsLight = isLight;
         }
         catch (Exception)
         {
@@ -636,17 +650,48 @@ public sealed class WindowService : IWindowService
 
     private static void WriteTextAtomically(string targetPath, string tempPath, string payload)
     {
-        for (int attempt = 0; attempt < 4; attempt++)
+        try
+        {
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                try
+                {
+                    using (FileStream fs = new(tempPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                    using (StreamWriter writer = new(fs, Encoding.UTF8))
+                    {
+                        writer.Write(payload);
+                    }
+
+                    File.Move(tempPath, targetPath, overwrite: true);
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (attempt < 7)
+                    {
+                        Thread.Sleep(10);
+                    }
+                }
+            }
+
+            // Fallback: write directly with shared access if atomic move collided repeatedly.
+            using (FileStream fs = new(targetPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            using (StreamWriter writer = new(fs, Encoding.UTF8))
+            {
+                writer.Write(payload);
+            }
+        }
+        finally
         {
             try
             {
-                File.WriteAllText(tempPath, payload, Encoding.UTF8);
-                File.Move(tempPath, targetPath, overwrite: true);
-                return;
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
             }
-            catch (IOException) when (attempt < 3)
+            catch (Exception)
             {
-                Thread.Sleep(15);
             }
         }
     }

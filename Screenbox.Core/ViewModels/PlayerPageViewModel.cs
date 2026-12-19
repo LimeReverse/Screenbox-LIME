@@ -822,6 +822,12 @@ public sealed partial class PlayerPageViewModel : ObservableRecipient,
     {
         if (PlayerVisibility != PlayerVisibilityState.Visible || AudioOnly) return;
 
+        if (PointerOverControls)
+        {
+            _controlsVisibilityTimer.Stop();
+            return;
+        }
+
         int delayInSeconds = _playerSettings.ControlsHideDelay;
         TimeSpan delay = delayInSeconds <= 0
             ? TimeSpan.FromMilliseconds(180)
