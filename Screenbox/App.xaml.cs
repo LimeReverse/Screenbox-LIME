@@ -33,6 +33,7 @@ sealed partial class App : Application
 {
     private readonly IServiceProvider _services;
     private readonly ILogger<App> _logger;
+    private bool _killSwitchInitialized;
 
     /// <summary>
     /// Initializes the singleton application object.  This is the first line of authored code
@@ -146,6 +147,7 @@ sealed partial class App : Application
         }
 
         Window.Current.Activate();
+        SyncKillSwitchOnStartup();
         var queueService = _services.GetRequiredService<IQueueService>();
         var generalSettings = _services.GetRequiredService<GeneralSettingsContext>();
 
@@ -190,6 +192,7 @@ sealed partial class App : Application
 
         // Ensure the current window is active
         Window.Current.Activate();
+        SyncKillSwitchOnStartup();
 
 #if DEBUG
         if (System.Diagnostics.Debugger.IsAttached)
@@ -237,6 +240,22 @@ sealed partial class App : Application
         finally
         {
             deferral.Complete();
+        }
+    }
+
+    private void SyncKillSwitchOnStartup()
+    {
+        if (_killSwitchInitialized) return;
+        _killSwitchInitialized = true;
+
+        var playerSettings = _services.GetRequiredService<PlayerSettingsContext>();
+        if (playerSettings.KillSwitchEnabled)
+        {
+            var windowService = _services.GetRequiredService<IWindowService>();
+            _ = windowService.SyncKillSwitchAsync(
+                true,
+                playerSettings.KillSwitchAction,
+                playerSettings.GetActiveKillSwitchKeys());
         }
     }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Screenbox.Core.Enums;
 using Screenbox.Core.Helpers;
 using Screenbox.Core.Services;
@@ -15,6 +16,13 @@ public sealed partial class PlayerSettingsContext : SettingsContextBase<PlayerSe
     private const string AutoResizeKey = "Player/AutoResize";
     private const string ShowControlsKey = "Player/ShowControls";
     private const string ControlsHideDelayKey = "Player/ControlsHideDelay";
+    private const string HideTitleBarButtonsKey = "Player/HideTitleBarButtons";
+    private const string HideControlsOnPointerExitKey = "Player/HideControlsOnPointerExit";
+    private const string KillSwitchEnabledKey = "Player/KillSwitch/Enabled";
+    private const string KillSwitchActionKey = "Player/KillSwitch/Action";
+    private const string KillSwitchUseEscapeKey = "Player/KillSwitch/UseEscape";
+    private const string KillSwitchUseBacktickKey = "Player/KillSwitch/UseBacktick";
+    private const string KillSwitchCustomKeyKey = "Player/KillSwitch/CustomKey";
     private const string ShowChaptersKey = "Player/ShowChapters";
     private const string ScrollToZoomKey = "Player/ScrollToZoom";
     private const string ShowShuffleButtonKey = "Player/ShowShuffleButton";
@@ -67,6 +75,73 @@ public sealed partial class PlayerSettingsContext : SettingsContextBase<PlayerSe
     {
         get => Get(ControlsHideDelayKey, 3);
         set => Set(ControlsHideDelayKey, value);
+    }
+
+    public bool HideTitleBarButtonsWhenControlsHidden
+    {
+        get => Get(HideTitleBarButtonsKey, true);
+        set => Set(HideTitleBarButtonsKey, value);
+    }
+
+    public bool HideControlsOnPointerExit
+    {
+        get => Get(HideControlsOnPointerExitKey, true);
+        set => Set(HideControlsOnPointerExitKey, value);
+    }
+
+    public bool KillSwitchEnabled
+    {
+        get => Get(KillSwitchEnabledKey, false);
+        set => Set(KillSwitchEnabledKey, value);
+    }
+
+    public KillSwitchAction KillSwitchAction
+    {
+        get => Get(KillSwitchActionKey, KillSwitchAction.StopAndHide);
+        set => Set(KillSwitchActionKey, value);
+    }
+
+    public bool KillSwitchUseEscape
+    {
+        get => Get(KillSwitchUseEscapeKey, true);
+        set => Set(KillSwitchUseEscapeKey, value);
+    }
+
+    public bool KillSwitchUseBacktick
+    {
+        get => Get(KillSwitchUseBacktickKey, true);
+        set => Set(KillSwitchUseBacktickKey, value);
+    }
+
+    public int KillSwitchCustomKey
+    {
+        get => Get(KillSwitchCustomKeyKey, 0);
+        set => Set(KillSwitchCustomKeyKey, value);
+    }
+
+    /// <summary>
+    /// Returns the distinct active Windows virtual-key codes configured for the global double-tap kill switch.
+    /// </summary>
+    public IReadOnlyList<int> GetActiveKillSwitchKeys()
+    {
+        List<int> keys = new(3);
+        if (KillSwitchUseEscape)
+        {
+            keys.Add(0x1B);
+        }
+
+        if (KillSwitchUseBacktick)
+        {
+            keys.Add(0xC0);
+        }
+
+        int customKey = KillSwitchCustomKey;
+        if (customKey > 0 && customKey < 255 && !keys.Contains(customKey))
+        {
+            keys.Add(customKey);
+        }
+
+        return keys;
     }
 
     public bool ShowChapters

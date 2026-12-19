@@ -100,6 +100,14 @@
             <TextBlock Text="{x:Bind strings:Resources.SecondsCount((x:Int32))}" />
         </DataTemplate>
 
+        <DataTemplate x:Key="ControlsHideDelayToDisplayStringTemplate" x:DataType="x:Int32">
+            <TextBlock Text="{x:Bind converters:ControlsHideDelayConverter.ToDisplayString((x:Int32))}" />
+        </DataTemplate>
+
+        <DataTemplate x:Key="KillSwitchActionToDisplayStringTemplate" x:DataType="enums:KillSwitchAction">
+            <TextBlock Text="{x:Bind converters:KillSwitchActionConverter.ToDisplayString((enums:KillSwitchAction))}" />
+        </DataTemplate>
+
         <DataTemplate x:Key="PlaybackActionKindToResourceStringTemplate" x:DataType="enums:PlaybackActionKind">
             <TextBlock Text="{x:Bind converters:ResourceNameToResourceStringConverter.FromEnum((enums:PlaybackActionKind))}" />
         </DataTemplate>
@@ -449,13 +457,59 @@
                             <ComboBox
                                 MinWidth="150"
                                 AutomationProperties.HelpText="{x:Bind strings:Resources.SettingsOnScreenControlsHideDelayHeader}"
-                                ItemTemplate="{StaticResource IntegerToSecondsCountResourceStringTemplate}"
+                                ItemTemplate="{StaticResource ControlsHideDelayToDisplayStringTemplate}"
                                 ItemsSource="{x:Bind ViewModel.PlayerControlsHideDelayOptions, Mode=OneWay}"
                                 SelectedItem="{x:Bind ViewModel.PlayerSettings.ControlsHideDelay, Mode=TwoWay}">
                                 <interactivity:Interaction.Behaviors>
                                     <behaviors:ComboBoxWidthFromPopupBehavior />
                                 </interactivity:Interaction.Behaviors>
                             </ComboBox>
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="Hide controls immediately when mouse leaves video" Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.HideControlsOnPointerExit, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="Hide window buttons (— □ ×) when controls hide" Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.PlayerSettings.HideTitleBarButtonsWhenControlsHidden, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                    </ctc:SettingsExpander.Items>
+                </ctc:SettingsExpander>
+
+                <ctc:SettingsExpander
+                    Margin="{StaticResource SettingsCardMargin}"
+                    Description="Double-tap your chosen key(s) anywhere in Windows to immediately stop or close LimeBox (0% idle CPU while open)"
+                    Header="Global kill switch"
+                    HeaderIcon="{ui:FontIcon Glyph=&#xE7E8;}"
+                    Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
+                    <ToggleSwitch IsOn="{x:Bind ViewModel.KillSwitchEnabled, Mode=TwoWay}" />
+                    <ctc:SettingsExpander.Items>
+                        <ctc:SettingsCard Header="Action">
+                            <ComboBox
+                                MinWidth="180"
+                                ItemTemplate="{StaticResource KillSwitchActionToDisplayStringTemplate}"
+                                ItemsSource="{x:Bind ViewModel.KillSwitchActionOptions}"
+                                SelectedItem="{x:Bind ViewModel.KillSwitchAction, Mode=TwoWay}">
+                                <interactivity:Interaction.Behaviors>
+                                    <behaviors:ComboBoxWidthFromPopupBehavior />
+                                </interactivity:Interaction.Behaviors>
+                            </ComboBox>
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="Double-tap Esc">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.KillSwitchUseEscape, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Header="Double-tap ` (Backtick / ~)">
+                            <ToggleSwitch IsOn="{x:Bind ViewModel.KillSwitchUseBacktick, Mode=TwoWay}" />
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Description="{x:Bind ViewModel.KillSwitchCustomKeyLabel, Mode=OneWay}" Header="Custom key (Double-tap)">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button
+                                    x:Name="PickKillSwitchKeyButton"
+                                    Command="{x:Bind ViewModel.TogglePickKillSwitchKeyCommand}"
+                                    Content="{x:Bind ViewModel.PickKillSwitchKeyButtonLabel, Mode=OneWay}" />
+                                <Button
+                                    Command="{x:Bind ViewModel.ClearKillSwitchCustomKeyCommand}"
+                                    Content="Clear"
+                                    IsEnabled="{x:Bind ViewModel.HasKillSwitchCustomKey, Mode=OneWay}" />
+                            </StackPanel>
                         </ctc:SettingsCard>
                     </ctc:SettingsExpander.Items>
                 </ctc:SettingsExpander>

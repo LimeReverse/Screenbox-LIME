@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -9,11 +11,13 @@ namespace LimePinHelper
 {
     /// <summary>
     /// Full-trust Win32 helper launched by LimeBox via <c>FullTrustProcessLauncher</c>.
-    /// Applies verified <c>HWND_TOPMOST</c> / <c>HWND_NOTOPMOST</c> to the exact caller's
-    /// <c>ApplicationFrameWindow</c>, acknowledges the real OS <c>WS_EX_TOPMOST</c> state
-    /// back through <c>LocalState</c>, and stays resident as a zero-idle event-driven
-    /// guardian ONLY while pinned so Windows Shell / <c>ApplicationFrameHost</c> transitions
-    /// cannot silently drop topmost status.
+    /// Handles BOTH:
+    /// 1) Verified in-place Pin-on-Top (<c>pin</c>/<c>unpin</c>) with <c>LocalState</c> command/ack
+    ///    and an event-driven WinEvent guardian while pinned; and
+    /// 2) Global Double-Tap Kill Switch (<c>killsync</c>) via passive Raw Input keyboard monitoring
+    ///    (<c>RIDEV_INPUTSINK</c>) on a hidden <c>HWND_MESSAGE</c> window.
+    /// Runs as a single per-PID resident process ONLY while pinned or kill-switch enabled, and exits
+    /// cleanly (0 MB RAM, 0% CPU) whenever both are off or LimeBox exits.
     /// </summary>
     internal static class Program
     {
@@ -36,6 +40,11 @@ namespace LimePinHelper
         private const uint SwpNoActivate = 0x0010;
         private const uint TopMostFlags = SwpNoMove | SwpNoSize | SwpNoActivate;
 
+        private const int SwMinimize = 6;
+        private const uint WmClose = 0x0010;
+        private const uint WmQuit = 0x0012;
+        private const uint WmInput = 0x00FF;
+
         private const uint EventSystemForeground = 0x0003;
         private const uint EventSystemMoveSizeEnd = 0x000B;
         private const uint EventSystemMinimizeEnd = 0x0017;
@@ -46,11 +55,28 @@ namespace LimePinHelper
         private const uint WaitObject0 = 0x00000000;
         private const uint WaitTimeout = 0x00000102;
         private const uint WaitFailed = 0xFFFFFFFF;
+        private const uint WaitInfinite = 0xFFFFFFFF;
         private const uint PmRemove = 0x0001;
-        private const uint WmQuit = 0x0012;
+
+        private const ushort HidUsagePageGeneric = 0x01;
+        private const ushort HidUsageGenericKeyboard = 0x06;
+        private const uint RidevRemove = 0x00000001;
+        private const uint RidevInputSink = 0x00000100;
+        private const uint RidInput = 0x10000003;
+        private const uint RimTypeKeyboard = 1;
+        private const ushort RiKeyBreak = 0x0001;
 
         private static readonly IntPtr HwndTopMost = new IntPtr(-1);
         private static readonly IntPtr HwndNoTopMost = new IntPtr(-2);
+        private static readonly IntPtr HwndMessage = new IntPtr(-3);
+
+        private enum LaunchMode
+        {
+            None = 0,
+            Pin = 1,
+            Unpin = 2,
+            KillSync = 3
+        }
 
         private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
 
@@ -62,6 +88,12 @@ namespace LimePinHelper
             int idChild,
             uint dwEventThread,
             uint dwmsEventTime);
+
+        private delegate IntPtr WndProcDelegate(
+            IntPtr hWnd,
+            uint msg,
+            IntPtr wParam,
+            IntPtr lParam);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct PointStruct
@@ -81,11 +113,103 @@ namespace LimePinHelper
             public PointStruct Pt;
         }
 
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WndClassEx
+        {
+            public uint CbSize;
+            public uint Style;
+            public WndProcDelegate LpfnWndProc;
+            public int CbClsExtra;
+            public int CbWndExtra;
+            public IntPtr HInstance;
+            public IntPtr HIcon;
+            public IntPtr HCursor;
+            public IntPtr HbrBackground;
+            public string LpszMenuName;
+            public string LpszClassName;
+            public IntPtr HIconSm;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RawInputDevice
+        {
+            public ushort UsagePage;
+            public ushort Usage;
+            public uint Flags;
+            public IntPtr Target;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RawInputHeader
+        {
+            public uint Type;
+            public uint Size;
+            public IntPtr Device;
+            public IntPtr WParam;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RawKeyboard
+        {
+            public ushort MakeCode;
+            public ushort Flags;
+            public ushort Reserved;
+            public ushort VKey;
+            public uint Message;
+            public uint ExtraInformation;
+        }
+
         private sealed class PinCommand
         {
             public uint Pid;
             public int Sequence;
             public bool? RequestedPin;
+        }
+
+        private sealed class KillConfig
+        {
+            public uint Pid;
+            public int Sequence;
+            public bool Enabled;
+            public bool CloseApp;
+            public int WindowMs = 400;
+            public readonly HashSet<int> Keys = new HashSet<int>();
+
+            public bool IsActive
+            {
+                get { return Enabled && Keys.Count > 0; }
+            }
+        }
+
+        private sealed class ResidentState
+        {
+            public string LocalStateDir;
+            public uint TargetPid;
+            public IntPtr OverrideHwnd;
+            public IntPtr TargetWindow;
+
+            public bool IsPinned;
+            public int LastHandledPinSeq;
+
+            public KillConfig KillConfig = new KillConfig();
+            public int LastHandledKillSeq;
+            public int TriggerSeq;
+
+            public IntPtr ForegroundHook;
+            public IntPtr MoveRestoreHook;
+            public WinEventDelegate WinEventCallback;
+
+            public IntPtr MessageHwnd;
+            public string MessageClassName;
+            public WndProcDelegate WndProcCallback;
+            public bool RawInputRegistered;
+
+            public IntPtr RawInputBuffer;
+            public uint RawInputBufferSize;
+
+            public readonly bool[] KeyDown = new bool[256];
+            public int LastTapVk;
+            public long LastTapTicks;
         }
 
         [DllImport("user32.dll")]
@@ -116,6 +240,14 @@ namespace LimePinHelper
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool IsIconic(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ShowWindow(IntPtr hwnd, int nCmdShow);
+
+        [DllImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
         private static extern int GetWindowLong32(IntPtr hwnd, int nIndex);
@@ -184,6 +316,53 @@ namespace LimePinHelper
         [DllImport("user32.dll")]
         private static extern void PostQuitMessage(int nExitCode);
 
+        [DllImport("user32.dll", EntryPoint = "RegisterClassExW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern ushort RegisterClassEx(ref WndClassEx lpwcx);
+
+        [DllImport("user32.dll", EntryPoint = "UnregisterClassW", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool UnregisterClass(string lpClassName, IntPtr hInstance);
+
+        [DllImport("user32.dll", EntryPoint = "CreateWindowExW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateWindowEx(
+            uint dwExStyle,
+            string lpClassName,
+            string lpWindowName,
+            uint dwStyle,
+            int x,
+            int y,
+            int nWidth,
+            int nHeight,
+            IntPtr hWndParent,
+            IntPtr hMenu,
+            IntPtr hInstance,
+            IntPtr lpParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DestroyWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", EntryPoint = "DefWindowProcW")]
+        private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool RegisterRawInputDevices(
+            [In] RawInputDevice[] pRawInputDevices,
+            uint uiNumDevices,
+            uint cbSize);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint GetRawInputData(
+            IntPtr hRawInput,
+            uint uiCommand,
+            IntPtr pData,
+            ref uint pcbSize,
+            uint cbSizeHeader);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetModuleHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr GetModuleHandle(string lpModuleName);
+
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr OpenProcess(
             uint dwDesiredAccess,
@@ -202,6 +381,9 @@ namespace LimePinHelper
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool CloseHandle(IntPtr hObject);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetCurrentPackageFamilyName(
             ref uint packageFamilyNameLength,
@@ -218,83 +400,85 @@ namespace LimePinHelper
         {
             try
             {
-                bool? argPin;
+                LaunchMode mode;
                 string overrideStateDir;
                 IntPtr overrideHwnd;
-                ParseArguments(args, out argPin, out overrideStateDir, out overrideHwnd);
+                uint overridePid;
+                ParseArguments(args, out mode, out overrideStateDir, out overrideHwnd, out overridePid);
 
                 string localStateDir = !string.IsNullOrEmpty(overrideStateDir)
                     ? overrideStateDir
                     : ResolveLocalStateDirectory();
 
-                PinCommand cmd = TryReadPinCommand(localStateDir);
-                bool? shouldPin = argPin.HasValue ? argPin : (cmd != null ? cmd.RequestedPin : null);
-                if (!shouldPin.HasValue)
+                PinCommand initialPinCmd = TryReadPinCommand(localStateDir);
+                if (mode == LaunchMode.None && initialPinCmd != null && initialPinCmd.RequestedPin.HasValue)
+                {
+                    mode = initialPinCmd.RequestedPin.Value ? LaunchMode.Pin : LaunchMode.Unpin;
+                }
+
+                if (mode == LaunchMode.None)
                 {
                     return 1;
                 }
 
-                uint targetPid = cmd != null ? cmd.Pid : 0;
-                int sequence = cmd != null ? cmd.Sequence : 0;
+                uint targetPid = ResolveTargetPid(mode, overridePid, localStateDir, initialPinCmd);
 
-                IntPtr targetWindow = overrideHwnd != IntPtr.Zero && IsWindow(overrideHwnd)
-                    ? overrideHwnd
-                    : FindTargetWindowWithRetry(targetPid, maxWaitMs: 600);
-
-                if (targetWindow == IntPtr.Zero)
+                IntPtr initialWindow = IntPtr.Zero;
+                if (mode == LaunchMode.Pin || mode == LaunchMode.Unpin)
                 {
-                    if (cmd != null)
-                    {
-                        TryWritePinAck(localStateDir, targetPid, sequence, false, IntPtr.Zero);
-                    }
-
-                    return 2;
+                    initialWindow = overrideHwnd != IntPtr.Zero && IsWindow(overrideHwnd)
+                        ? overrideHwnd
+                        : FindTargetWindowWithRetry(targetPid, maxWaitMs: 600);
+                }
+                else if (overrideHwnd != IntPtr.Zero && IsWindow(overrideHwnd))
+                {
+                    initialWindow = overrideHwnd;
                 }
 
                 string ownerKey = targetPid != 0
                     ? targetPid.ToString(CultureInfo.InvariantCulture)
-                    : targetWindow.ToInt64().ToString("X", CultureInfo.InvariantCulture);
+                    : (initialWindow != IntPtr.Zero
+                        ? initialWindow.ToInt64().ToString("X", CultureInfo.InvariantCulture)
+                        : "global");
 
-                string stopEventName = "Local\\LimeBoxPinStop_" + ownerKey;
-                string guardMutexName = "Local\\LimeBoxPinGuard_" + ownerKey;
+                string mutexName = "Local\\LimePinHelper_Mutex_" + ownerKey;
+                string refreshEventName = "Local\\LimePinHelper_Refresh_" + ownerKey;
 
-                // Stop any existing guardian for this window/PID BEFORE changing topmost state
-                // so a previous guardian can never race with Unpin or a replacement Pin.
-                SignalExistingGuardian(stopEventName);
-
-                using (Mutex guardMutex = new Mutex(false, guardMutexName))
+                using (Mutex instanceMutex = new Mutex(false, mutexName))
                 {
-                    bool acquired = AcquireMutexSafe(guardMutex, 1200);
+                    bool acquired = AcquireMutexSafe(instanceMutex, 0);
+                    if (!acquired)
+                    {
+                        // A per-PID resident helper is already running: signal it to reload
+                        // pin / kill-switch files immediately. Wait briefly to handle the rare
+                        // race where the existing resident was just exiting right as we signaled.
+                        SignalNamedEvent(refreshEventName);
+                        acquired = AcquireMutexSafe(instanceMutex, 150);
+                        if (!acquired)
+                        {
+                            return 0;
+                        }
+                    }
+
                     try
                     {
-                        bool verified = ApplyAndVerifyTopMost(targetWindow, shouldPin.Value, maxAttempts: 6, retryDelayMs: 40);
-                        bool actualTopMost = IsWindowTopMost(targetWindow);
-
-                        if (cmd != null)
-                        {
-                            TryWritePinAck(localStateDir, targetPid, sequence, actualTopMost, targetWindow);
-                        }
-
-                        if (!shouldPin.Value || !actualTopMost)
-                        {
-                            return verified ? 0 : 3;
-                        }
-
-                        // Stay resident as a lightweight event-driven guardian ONLY while pinned.
-                        RunPinGuardian(targetWindow, targetPid, stopEventName);
-                        return 0;
+                        return RunAsOwner(
+                            mode,
+                            localStateDir,
+                            targetPid,
+                            overrideHwnd,
+                            initialWindow,
+                            initialPinCmd,
+                            refreshEventName);
                     }
                     finally
                     {
-                        if (acquired)
+                        try
                         {
-                            try
-                            {
-                                guardMutex.ReleaseMutex();
-                            }
-                            catch
-                            {
-                            }
+                            instanceMutex.ReleaseMutex();
+                        }
+                        catch
+                        {
                         }
                     }
                 }
@@ -305,15 +489,676 @@ namespace LimePinHelper
             }
         }
 
+        private static int RunAsOwner(
+            LaunchMode mode,
+            string localStateDir,
+            uint targetPid,
+            IntPtr overrideHwnd,
+            IntPtr initialWindow,
+            PinCommand initialPinCmd,
+            string refreshEventName)
+        {
+            ResidentState state = new ResidentState();
+            state.LocalStateDir = localStateDir;
+            state.TargetPid = targetPid;
+            state.OverrideHwnd = overrideHwnd;
+            state.TargetWindow = initialWindow;
+
+            // Load current kill-switch config (if present for this PID).
+            KillConfig initialKillCfg = targetPid != 0
+                ? TryReadKillConfig(localStateDir, targetPid)
+                : null;
+            if (initialKillCfg != null)
+            {
+                state.KillConfig = initialKillCfg;
+                state.LastHandledKillSeq = initialKillCfg.Sequence;
+            }
+
+            if (mode == LaunchMode.KillSync)
+            {
+                // If not already resident and Kill Switch is OFF (or no keys), exit immediately!
+                if (!state.KillConfig.IsActive)
+                {
+                    return 0;
+                }
+
+                // If target process is already gone, exit immediately.
+                if (targetPid != 0 && !IsProcessAlive(targetPid))
+                {
+                    return 0;
+                }
+
+                // Preserve existing pinned state if window is already topmost.
+                if (state.TargetWindow == IntPtr.Zero && targetPid != 0)
+                {
+                    state.TargetWindow = FindTargetWindow(targetPid);
+                }
+            }
+            else
+            {
+                bool shouldPin = mode == LaunchMode.Pin;
+                int sequence = initialPinCmd != null ? initialPinCmd.Sequence : 0;
+                if (initialPinCmd != null && (targetPid == 0 || initialPinCmd.Pid == targetPid))
+                {
+                    state.LastHandledPinSeq = initialPinCmd.Sequence;
+                }
+
+                if (state.TargetWindow == IntPtr.Zero)
+                {
+                    if (initialPinCmd != null)
+                    {
+                        TryWritePinAck(localStateDir, targetPid, sequence, false, IntPtr.Zero);
+                    }
+
+                    if (!state.KillConfig.IsActive)
+                    {
+                        return 2;
+                    }
+                }
+                else
+                {
+                    bool verified = ApplyAndVerifyTopMost(state.TargetWindow, shouldPin, maxAttempts: 6, retryDelayMs: 40);
+                    bool actualTopMost = IsWindowTopMost(state.TargetWindow);
+                    state.IsPinned = shouldPin && actualTopMost;
+
+                    if (initialPinCmd != null)
+                    {
+                        TryWritePinAck(localStateDir, targetPid, sequence, actualTopMost, state.TargetWindow);
+                    }
+
+                    if (!state.IsPinned && !state.KillConfig.IsActive)
+                    {
+                        return verified ? 0 : 3;
+                    }
+                }
+            }
+
+            if (!state.IsPinned && !state.KillConfig.IsActive)
+            {
+                return 0;
+            }
+
+            RunResidentLoop(state, refreshEventName);
+            return 0;
+        }
+
+        private static void RunResidentLoop(ResidentState state, string refreshEventName)
+        {
+            IntPtr processHandle = IntPtr.Zero;
+            EventWaitHandle refreshEvent = null;
+
+            state.WinEventCallback = delegate(
+                IntPtr hWinEventHook,
+                uint eventType,
+                IntPtr eventHwnd,
+                int idObject,
+                int idChild,
+                uint dwEventThread,
+                uint dwmsEventTime)
+            {
+                if (!state.IsPinned)
+                {
+                    return;
+                }
+
+                IntPtr targetWindow = state.TargetWindow;
+                if (targetWindow == IntPtr.Zero || !IsWindow(targetWindow))
+                {
+                    state.IsPinned = false;
+                    UpdatePinHooks(state);
+                    if (!state.KillConfig.IsActive)
+                    {
+                        PostQuitMessage(0);
+                    }
+
+                    return;
+                }
+
+                if (!IsWindowVisible(targetWindow) || IsIconic(targetWindow))
+                {
+                    return;
+                }
+
+                if (!IsWindowTopMost(targetWindow))
+                {
+                    SetWindowPos(targetWindow, HwndTopMost, 0, 0, 0, 0, TopMostFlags);
+                    return;
+                }
+
+                // If another NON-topmost window became foreground and somehow ended up above
+                // our pinned ApplicationFrameWindow in Z-order (Win11 Shell/DWM desync), re-assert topmost.
+                if (eventType == EventSystemForeground
+                    && eventHwnd != IntPtr.Zero
+                    && eventHwnd != targetWindow
+                    && IsWindow(eventHwnd)
+                    && !IsWindowTopMost(eventHwnd)
+                    && IsWindowAbove(eventHwnd, targetWindow))
+                {
+                    SetWindowPos(targetWindow, HwndTopMost, 0, 0, 0, 0, TopMostFlags);
+                }
+            };
+
+            state.WndProcCallback = delegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+            {
+                if (msg == WmInput && state.KillConfig.IsActive)
+                {
+                    HandleRawInputMessage(state, lParam);
+                }
+
+                return DefWindowProc(hWnd, msg, wParam, lParam);
+            };
+
+            try
+            {
+                bool createdNew;
+                refreshEvent = new EventWaitHandle(false, EventResetMode.ManualReset, refreshEventName, out createdNew);
+                refreshEvent.Reset();
+
+                if (state.TargetPid != 0)
+                {
+                    processHandle = OpenProcess(ProcessSynchronize, false, state.TargetPid);
+                    if (processHandle == IntPtr.Zero)
+                    {
+                        return;
+                    }
+                }
+
+                UpdatePinHooks(state);
+                UpdateRawInputRegistration(state);
+
+                if (!state.IsPinned && !state.KillConfig.IsActive)
+                {
+                    return;
+                }
+
+                IntPtr refreshHandle = refreshEvent.SafeWaitHandle.DangerousGetHandle();
+                IntPtr[] waitHandles = processHandle != IntPtr.Zero
+                    ? new IntPtr[] { refreshHandle, processHandle }
+                    : new IntPtr[] { refreshHandle };
+
+                while (true)
+                {
+                    if (!state.IsPinned && !state.KillConfig.IsActive)
+                    {
+                        break;
+                    }
+
+                    if (state.IsPinned && (state.TargetWindow == IntPtr.Zero || !IsWindow(state.TargetWindow)))
+                    {
+                        state.IsPinned = false;
+                        UpdatePinHooks(state);
+                        if (!state.KillConfig.IsActive)
+                        {
+                            break;
+                        }
+                    }
+
+                    // 0% idle CPU when only Kill Switch is active (infinite wait woken purely
+                    // by WM_INPUT, Refresh event, or LimeBox exit). Keep 500 ms Z-order safety
+                    // net while pinned (or if running without a target PID).
+                    uint waitTimeout = (state.IsPinned || processHandle == IntPtr.Zero)
+                        ? 500u
+                        : WaitInfinite;
+
+                    uint waitResult = MsgWaitForMultipleObjects(
+                        (uint)waitHandles.Length,
+                        waitHandles,
+                        false,
+                        waitTimeout,
+                        QsAllInput);
+
+                    if (waitResult == WaitFailed)
+                    {
+                        break;
+                    }
+
+                    if (processHandle != IntPtr.Zero && waitResult == WaitObject0 + 1)
+                    {
+                        // LimeBox process exited -> tear down and exit cleanly.
+                        break;
+                    }
+
+                    if (waitResult == WaitObject0)
+                    {
+                        // Reset BEFORE reading files so concurrent updates are never missed.
+                        refreshEvent.Reset();
+                        ProcessRefresh(state);
+                        if (!state.IsPinned && !state.KillConfig.IsActive)
+                        {
+                            break;
+                        }
+
+                        continue;
+                    }
+
+                    if (waitResult == WaitObject0 + (uint)waitHandles.Length)
+                    {
+                        Msg msg;
+                        bool quit = false;
+                        while (PeekMessage(out msg, IntPtr.Zero, 0, 0, PmRemove))
+                        {
+                            if (msg.Message == WmQuit)
+                            {
+                                quit = true;
+                                break;
+                            }
+
+                            TranslateMessage(ref msg);
+                            DispatchMessage(ref msg);
+                        }
+
+                        if (quit || (!state.IsPinned && !state.KillConfig.IsActive))
+                        {
+                            break;
+                        }
+                    }
+                    else if (waitResult == WaitTimeout)
+                    {
+                        if (state.IsPinned)
+                        {
+                            if (state.TargetWindow == IntPtr.Zero || !IsWindow(state.TargetWindow))
+                            {
+                                state.IsPinned = false;
+                                UpdatePinHooks(state);
+                                if (!state.KillConfig.IsActive)
+                                {
+                                    break;
+                                }
+                            }
+                            else if (IsWindowVisible(state.TargetWindow) && !IsIconic(state.TargetWindow))
+                            {
+                                if (!IsWindowTopMost(state.TargetWindow))
+                                {
+                                    SetWindowPos(state.TargetWindow, HwndTopMost, 0, 0, 0, 0, TopMostFlags);
+                                }
+                                else
+                                {
+                                    IntPtr fg = GetForegroundWindow();
+                                    if (fg != IntPtr.Zero
+                                        && fg != state.TargetWindow
+                                        && IsWindow(fg)
+                                        && !IsWindowTopMost(fg)
+                                        && IsWindowAbove(fg, state.TargetWindow))
+                                    {
+                                        SetWindowPos(state.TargetWindow, HwndTopMost, 0, 0, 0, 0, TopMostFlags);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                state.IsPinned = false;
+                UpdatePinHooks(state);
+
+                UnregisterRawInput(state);
+                DestroyMessageWindow(state);
+
+                if (state.RawInputBuffer != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(state.RawInputBuffer);
+                    state.RawInputBuffer = IntPtr.Zero;
+                    state.RawInputBufferSize = 0;
+                }
+
+                if (processHandle != IntPtr.Zero)
+                {
+                    CloseHandle(processHandle);
+                }
+
+                if (refreshEvent != null)
+                {
+                    refreshEvent.Close();
+                }
+
+                GC.KeepAlive(state.WinEventCallback);
+                GC.KeepAlive(state.WndProcCallback);
+            }
+        }
+
+        private static void ProcessRefresh(ResidentState state)
+        {
+            // 1. Check for a new pin/unpin command for our PID.
+            PinCommand pinCmd = TryReadPinCommand(state.LocalStateDir);
+            if (pinCmd != null
+                && pinCmd.RequestedPin.HasValue
+                && pinCmd.Sequence > state.LastHandledPinSeq
+                && (state.TargetPid == 0 || pinCmd.Pid == state.TargetPid))
+            {
+                state.LastHandledPinSeq = pinCmd.Sequence;
+                bool shouldPin = pinCmd.RequestedPin.Value;
+
+                IntPtr targetWindow = ResolveFrameWindow(state, maxWaitMs: 400);
+                if (targetWindow != IntPtr.Zero)
+                {
+                    state.TargetWindow = targetWindow;
+                    ApplyAndVerifyTopMost(targetWindow, shouldPin, maxAttempts: 6, retryDelayMs: 40);
+                    bool actualTopMost = IsWindowTopMost(targetWindow);
+                    state.IsPinned = shouldPin && actualTopMost;
+                    TryWritePinAck(state.LocalStateDir, state.TargetPid, pinCmd.Sequence, actualTopMost, targetWindow);
+                }
+                else
+                {
+                    state.IsPinned = false;
+                    TryWritePinAck(state.LocalStateDir, state.TargetPid, pinCmd.Sequence, false, IntPtr.Zero);
+                }
+
+                UpdatePinHooks(state);
+            }
+
+            // 2. Check for updated kill-switch config for our PID.
+            if (state.TargetPid != 0)
+            {
+                KillConfig killCfg = TryReadKillConfig(state.LocalStateDir, state.TargetPid);
+                if (killCfg != null && killCfg.Sequence != state.LastHandledKillSeq)
+                {
+                    state.KillConfig = killCfg;
+                    state.LastHandledKillSeq = killCfg.Sequence;
+                    state.LastTapVk = 0;
+                    state.LastTapTicks = 0;
+                    Array.Clear(state.KeyDown, 0, state.KeyDown.Length);
+                    UpdateRawInputRegistration(state);
+                }
+            }
+        }
+
+        private static void UpdatePinHooks(ResidentState state)
+        {
+            if (state.IsPinned)
+            {
+                if (state.ForegroundHook == IntPtr.Zero)
+                {
+                    state.ForegroundHook = SetWinEventHook(
+                        EventSystemForeground,
+                        EventSystemForeground,
+                        IntPtr.Zero,
+                        state.WinEventCallback,
+                        0,
+                        0,
+                        WinEventOutOfContext | WinEventSkipOwnProcess);
+                }
+
+                if (state.MoveRestoreHook == IntPtr.Zero)
+                {
+                    state.MoveRestoreHook = SetWinEventHook(
+                        EventSystemMoveSizeEnd,
+                        EventSystemMinimizeEnd,
+                        IntPtr.Zero,
+                        state.WinEventCallback,
+                        0,
+                        0,
+                        WinEventOutOfContext | WinEventSkipOwnProcess);
+                }
+            }
+            else
+            {
+                if (state.ForegroundHook != IntPtr.Zero)
+                {
+                    UnhookWinEvent(state.ForegroundHook);
+                    state.ForegroundHook = IntPtr.Zero;
+                }
+
+                if (state.MoveRestoreHook != IntPtr.Zero)
+                {
+                    UnhookWinEvent(state.MoveRestoreHook);
+                    state.MoveRestoreHook = IntPtr.Zero;
+                }
+            }
+        }
+
+        private static void UpdateRawInputRegistration(ResidentState state)
+        {
+            if (state.KillConfig.IsActive)
+            {
+                EnsureMessageWindow(state);
+                if (state.MessageHwnd != IntPtr.Zero && !state.RawInputRegistered)
+                {
+                    RawInputDevice[] devices = new RawInputDevice[1];
+                    devices[0].UsagePage = HidUsagePageGeneric;
+                    devices[0].Usage = HidUsageGenericKeyboard;
+                    devices[0].Flags = RidevInputSink;
+                    devices[0].Target = state.MessageHwnd;
+
+                    if (RegisterRawInputDevices(devices, 1, (uint)Marshal.SizeOf(typeof(RawInputDevice))))
+                    {
+                        state.RawInputRegistered = true;
+                    }
+                }
+            }
+            else
+            {
+                UnregisterRawInput(state);
+            }
+        }
+
+        private static void UnregisterRawInput(ResidentState state)
+        {
+            if (!state.RawInputRegistered)
+            {
+                return;
+            }
+
+            RawInputDevice[] devices = new RawInputDevice[1];
+            devices[0].UsagePage = HidUsagePageGeneric;
+            devices[0].Usage = HidUsageGenericKeyboard;
+            devices[0].Flags = RidevRemove;
+            devices[0].Target = IntPtr.Zero;
+
+            RegisterRawInputDevices(devices, 1, (uint)Marshal.SizeOf(typeof(RawInputDevice)));
+            state.RawInputRegistered = false;
+        }
+
+        private static void EnsureMessageWindow(ResidentState state)
+        {
+            if (state.MessageHwnd != IntPtr.Zero)
+            {
+                return;
+            }
+
+            IntPtr hInstance = GetModuleHandle(null);
+            string className = "LimePinHelperMsgWnd_" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture);
+
+            WndClassEx wcx = new WndClassEx();
+            wcx.CbSize = (uint)Marshal.SizeOf(typeof(WndClassEx));
+            wcx.LpfnWndProc = state.WndProcCallback;
+            wcx.HInstance = hInstance;
+            wcx.LpszClassName = className;
+
+            ushort atom = RegisterClassEx(ref wcx);
+            if (atom == 0)
+            {
+                return;
+            }
+
+            state.MessageClassName = className;
+            state.MessageHwnd = CreateWindowEx(
+                0,
+                className,
+                string.Empty,
+                0,
+                0,
+                0,
+                0,
+                0,
+                HwndMessage,
+                IntPtr.Zero,
+                hInstance,
+                IntPtr.Zero);
+        }
+
+        private static void DestroyMessageWindow(ResidentState state)
+        {
+            if (state.MessageHwnd != IntPtr.Zero)
+            {
+                DestroyWindow(state.MessageHwnd);
+                state.MessageHwnd = IntPtr.Zero;
+            }
+
+            if (!string.IsNullOrEmpty(state.MessageClassName))
+            {
+                UnregisterClass(state.MessageClassName, GetModuleHandle(null));
+                state.MessageClassName = null;
+            }
+        }
+
+        private static void HandleRawInputMessage(ResidentState state, IntPtr lParam)
+        {
+            uint headerSize = (uint)Marshal.SizeOf(typeof(RawInputHeader));
+            uint dataSize = 0;
+
+            if (GetRawInputData(lParam, RidInput, IntPtr.Zero, ref dataSize, headerSize) != 0
+                || dataSize == 0
+                || dataSize > 4096)
+            {
+                return;
+            }
+
+            if (state.RawInputBuffer == IntPtr.Zero || state.RawInputBufferSize < dataSize)
+            {
+                if (state.RawInputBuffer != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(state.RawInputBuffer);
+                }
+
+                state.RawInputBuffer = Marshal.AllocHGlobal((int)dataSize);
+                state.RawInputBufferSize = dataSize;
+            }
+
+            uint copied = GetRawInputData(lParam, RidInput, state.RawInputBuffer, ref dataSize, headerSize);
+            if (copied == uint.MaxValue || copied < headerSize + (uint)Marshal.SizeOf(typeof(RawKeyboard)))
+            {
+                return;
+            }
+
+            RawInputHeader header = (RawInputHeader)Marshal.PtrToStructure(state.RawInputBuffer, typeof(RawInputHeader));
+            if (header.Type != RimTypeKeyboard)
+            {
+                return;
+            }
+
+            IntPtr kbPtr = new IntPtr(state.RawInputBuffer.ToInt64() + headerSize);
+            RawKeyboard kb = (RawKeyboard)Marshal.PtrToStructure(kbPtr, typeof(RawKeyboard));
+
+            int vk = kb.VKey;
+            if (vk <= 0 || vk >= 0xFF)
+            {
+                // Ignore invalid keys and 0xFF keyboard overrun packets.
+                return;
+            }
+
+            bool isBreak = (kb.Flags & RiKeyBreak) != 0;
+            if (isBreak)
+            {
+                state.KeyDown[vk] = false;
+                return;
+            }
+
+            // Key-down: ignore held auto-repeat events.
+            if (state.KeyDown[vk])
+            {
+                return;
+            }
+
+            state.KeyDown[vk] = true;
+
+            if (state.KillConfig.Keys.Contains(vk))
+            {
+                long now = Stopwatch.GetTimestamp();
+                double elapsedMs = state.LastTapTicks > 0
+                    ? ((now - state.LastTapTicks) * 1000.0) / Stopwatch.Frequency
+                    : double.MaxValue;
+
+                if (state.LastTapVk == vk && elapsedMs <= state.KillConfig.WindowMs)
+                {
+                    state.LastTapVk = 0;
+                    state.LastTapTicks = 0;
+                    ExecuteKillSwitch(state);
+                }
+                else
+                {
+                    state.LastTapVk = vk;
+                    state.LastTapTicks = now;
+                }
+            }
+            else
+            {
+                // Any non-kill key pressed down in between resets the double-tap sequence.
+                state.LastTapVk = 0;
+                state.LastTapTicks = 0;
+            }
+        }
+
+        private static void ExecuteKillSwitch(ResidentState state)
+        {
+            state.TriggerSeq++;
+            bool closeApp = state.KillConfig.CloseApp;
+            string actionName = closeApp ? "close" : "hide";
+
+            if (state.TargetPid != 0)
+            {
+                TryWriteKillTrigger(state.LocalStateDir, state.TargetPid, state.TriggerSeq, actionName);
+                SignalNamedEvent("Local\\LimeBox_KillTrigger_" + state.TargetPid.ToString(CultureInfo.InvariantCulture));
+            }
+
+            IntPtr frameHwnd = ResolveFrameWindow(state, maxWaitMs: 0);
+            if (frameHwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            state.TargetWindow = frameHwnd;
+
+            if (closeApp)
+            {
+                PostMessage(frameHwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+            }
+            else
+            {
+                if (state.IsPinned)
+                {
+                    state.IsPinned = false;
+                    UpdatePinHooks(state);
+                    ApplyAndVerifyTopMost(frameHwnd, false, maxAttempts: 4, retryDelayMs: 20);
+                }
+                else if (IsWindowTopMost(frameHwnd))
+                {
+                    SetWindowPos(frameHwnd, HwndNoTopMost, 0, 0, 0, 0, TopMostFlags);
+                }
+
+                ShowWindow(frameHwnd, SwMinimize);
+            }
+        }
+
+        private static IntPtr ResolveFrameWindow(ResidentState state, int maxWaitMs)
+        {
+            if (state.OverrideHwnd != IntPtr.Zero && IsWindow(state.OverrideHwnd))
+            {
+                return state.OverrideHwnd;
+            }
+
+            if (state.TargetWindow != IntPtr.Zero && IsWindow(state.TargetWindow))
+            {
+                return state.TargetWindow;
+            }
+
+            return maxWaitMs > 0
+                ? FindTargetWindowWithRetry(state.TargetPid, maxWaitMs)
+                : FindTargetWindow(state.TargetPid);
+        }
+
         private static void ParseArguments(
             string[] args,
-            out bool? shouldPin,
+            out LaunchMode mode,
             out string stateDir,
-            out IntPtr overrideHwnd)
+            out IntPtr overrideHwnd,
+            out uint overridePid)
         {
-            shouldPin = null;
+            mode = LaunchMode.None;
             stateDir = null;
             overrideHwnd = IntPtr.Zero;
+            overridePid = 0;
 
             if (args == null || args.Length == 0)
             {
@@ -321,7 +1166,7 @@ namespace LimePinHelper
             }
 
             // FullTrustProcessLauncher may prepend activation arguments before ParameterGroup values,
-            // so scan from the end to match the explicit pin/unpin argument first.
+            // so scan from the end to match the explicit mode argument first.
             for (int i = args.Length - 1; i >= 0; i--)
             {
                 string arg = args[i];
@@ -331,13 +1176,13 @@ namespace LimePinHelper
                 }
 
                 string trimmed = arg.Trim();
-                if (!shouldPin.HasValue)
+                if (mode == LaunchMode.None)
                 {
                     if (string.Equals(trimmed, "pin", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(trimmed, "/pin", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(trimmed, "--pin", StringComparison.OrdinalIgnoreCase))
                     {
-                        shouldPin = true;
+                        mode = LaunchMode.Pin;
                         continue;
                     }
 
@@ -345,7 +1190,15 @@ namespace LimePinHelper
                         || string.Equals(trimmed, "/unpin", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(trimmed, "--unpin", StringComparison.OrdinalIgnoreCase))
                     {
-                        shouldPin = false;
+                        mode = LaunchMode.Unpin;
+                        continue;
+                    }
+
+                    if (string.Equals(trimmed, "killsync", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(trimmed, "/killsync", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(trimmed, "--killsync", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mode = LaunchMode.KillSync;
                         continue;
                     }
                 }
@@ -354,6 +1207,18 @@ namespace LimePinHelper
                 if (trimmed.StartsWith(statePrefix, StringComparison.OrdinalIgnoreCase))
                 {
                     stateDir = trimmed.Substring(statePrefix.Length).Trim('"');
+                    continue;
+                }
+
+                const string pidPrefix = "--pid=";
+                if (trimmed.StartsWith(pidPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    uint parsedPid;
+                    if (uint.TryParse(trimmed.Substring(pidPrefix.Length).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedPid))
+                    {
+                        overridePid = parsedPid;
+                    }
+
                     continue;
                 }
 
@@ -373,6 +1238,47 @@ namespace LimePinHelper
                     }
                 }
             }
+        }
+
+        private static uint ResolveTargetPid(
+            LaunchMode mode,
+            uint overridePid,
+            string localStateDir,
+            PinCommand pinCmd)
+        {
+            if (overridePid != 0)
+            {
+                return overridePid;
+            }
+
+            if (mode == LaunchMode.KillSync)
+            {
+                uint fromLatest = TryReadLatestKillPid(localStateDir);
+                if (fromLatest != 0)
+                {
+                    return fromLatest;
+                }
+
+                uint fromScan = FindNewestKillConfigPid(localStateDir);
+                if (fromScan != 0)
+                {
+                    return fromScan;
+                }
+
+                if (pinCmd != null && pinCmd.Pid != 0)
+                {
+                    return pinCmd.Pid;
+                }
+
+                return 0;
+            }
+
+            if (pinCmd != null && pinCmd.Pid != 0)
+            {
+                return pinCmd.Pid;
+            }
+
+            return TryReadLatestKillPid(localStateDir);
         }
 
         private static string ResolveLocalStateDirectory()
@@ -412,55 +1318,220 @@ namespace LimePinHelper
             }
 
             string cmdPath = Path.Combine(localStateDir, "lime_pin_cmd.txt");
-            for (int attempt = 0; attempt < 5; attempt++)
+            string text = TryReadFileText(cmdPath);
+            if (string.IsNullOrEmpty(text))
             {
-                try
+                return null;
+            }
+
+            string[] parts = text.Trim().Split('|');
+            if (parts.Length < 3)
+            {
+                return null;
+            }
+
+            uint pid;
+            int seq;
+            int pinVal;
+            if (!uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out pid)
+                || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out seq)
+                || !int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out pinVal))
+            {
+                return null;
+            }
+
+            PinCommand result = new PinCommand();
+            result.Pid = pid;
+            result.Sequence = seq;
+            result.RequestedPin = pinVal != 0;
+            return result;
+        }
+
+        private static uint TryReadLatestKillPid(string localStateDir)
+        {
+            if (string.IsNullOrEmpty(localStateDir))
+            {
+                return 0;
+            }
+
+            string latestPath = Path.Combine(localStateDir, "lime_kill_latest.txt");
+            string text = TryReadFileText(latestPath);
+            if (string.IsNullOrEmpty(text))
+            {
+                return 0;
+            }
+
+            uint pid;
+            return uint.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out pid)
+                ? pid
+                : 0;
+        }
+
+        private static uint FindNewestKillConfigPid(string localStateDir)
+        {
+            if (string.IsNullOrEmpty(localStateDir) || !Directory.Exists(localStateDir))
+            {
+                return 0;
+            }
+
+            try
+            {
+                string[] files = Directory.GetFiles(localStateDir, "lime_kill_cfg_*.txt");
+                if (files == null || files.Length == 0)
                 {
-                    if (!File.Exists(cmdPath))
-                    {
-                        return null;
-                    }
+                    return 0;
+                }
 
-                    string text;
-                    using (FileStream fs = new FileStream(cmdPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                    using (StreamReader reader = new StreamReader(fs, Encoding.UTF8))
-                    {
-                        text = reader.ReadToEnd().Trim();
-                    }
+                DateTime bestAliveTime = DateTime.MinValue;
+                uint bestAlivePid = 0;
+                DateTime bestAnyTime = DateTime.MinValue;
+                uint bestAnyPid = 0;
 
-                    string[] parts = text.Split('|');
-                    if (parts.Length < 3)
+                for (int i = 0; i < files.Length; i++)
+                {
+                    string file = files[i];
+                    string name = Path.GetFileNameWithoutExtension(file);
+                    const string prefix = "lime_kill_cfg_";
+                    if (string.IsNullOrEmpty(name) || !name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     {
-                        return null;
+                        continue;
                     }
 
                     uint pid;
-                    int seq;
-                    int pinVal;
-                    if (!uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out pid)
-                        || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out seq)
-                        || !int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out pinVal))
+                    if (!uint.TryParse(name.Substring(prefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out pid)
+                        || pid == 0)
                     {
-                        return null;
+                        continue;
                     }
 
-                    PinCommand result = new PinCommand();
-                    result.Pid = pid;
-                    result.Sequence = seq;
-                    result.RequestedPin = pinVal != 0;
-                    return result;
+                    DateTime writeTime = File.GetLastWriteTimeUtc(file);
+                    if (writeTime >= bestAnyTime)
+                    {
+                        bestAnyTime = writeTime;
+                        bestAnyPid = pid;
+                    }
+
+                    if (IsProcessAlive(pid) && writeTime >= bestAliveTime)
+                    {
+                        bestAliveTime = writeTime;
+                        bestAlivePid = pid;
+                    }
                 }
-                catch (IOException)
+
+                return bestAlivePid != 0 ? bestAlivePid : bestAnyPid;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        private static KillConfig TryReadKillConfig(string localStateDir, uint pid)
+        {
+            if (string.IsNullOrEmpty(localStateDir) || pid == 0)
+            {
+                return null;
+            }
+
+            string cfgPath = Path.Combine(
+                localStateDir,
+                "lime_kill_cfg_" + pid.ToString(CultureInfo.InvariantCulture) + ".txt");
+            string text = TryReadFileText(cfgPath);
+            if (string.IsNullOrEmpty(text))
+            {
+                return null;
+            }
+
+            KillConfig cfg = new KillConfig();
+            cfg.Pid = pid;
+
+            string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                int eq = line.IndexOf('=');
+                if (eq <= 0)
                 {
-                    Thread.Sleep(15);
+                    continue;
                 }
-                catch
+
+                string key = line.Substring(0, eq).Trim();
+                string val = line.Substring(eq + 1).Trim();
+
+                if (string.Equals(key, "pid", StringComparison.OrdinalIgnoreCase))
                 {
-                    return null;
+                    uint parsedPid;
+                    if (uint.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedPid) && parsedPid != 0)
+                    {
+                        cfg.Pid = parsedPid;
+                    }
+                }
+                else if (string.Equals(key, "seq", StringComparison.OrdinalIgnoreCase))
+                {
+                    int parsedSeq;
+                    if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedSeq))
+                    {
+                        cfg.Sequence = parsedSeq;
+                    }
+                }
+                else if (string.Equals(key, "enabled", StringComparison.OrdinalIgnoreCase))
+                {
+                    cfg.Enabled = string.Equals(val, "1", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
+                }
+                else if (string.Equals(key, "action", StringComparison.OrdinalIgnoreCase))
+                {
+                    cfg.CloseApp = string.Equals(val, "close", StringComparison.OrdinalIgnoreCase);
+                }
+                else if (string.Equals(key, "window_ms", StringComparison.OrdinalIgnoreCase))
+                {
+                    int parsedWindow;
+                    if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedWindow)
+                        && parsedWindow >= 100
+                        && parsedWindow <= 2000)
+                    {
+                        cfg.WindowMs = parsedWindow;
+                    }
+                }
+                else if (string.Equals(key, "keys", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.IsNullOrEmpty(val))
+                    {
+                        string[] tokens = val.Split(',');
+                        for (int k = 0; k < tokens.Length; k++)
+                        {
+                            int vk;
+                            if (int.TryParse(tokens[k].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out vk)
+                                && vk > 0
+                                && vk < 0xFF)
+                            {
+                                cfg.Keys.Add(vk);
+                            }
+                        }
+                    }
                 }
             }
 
-            return null;
+            return cfg;
+        }
+
+        private static void TryWriteKillTrigger(
+            string localStateDir,
+            uint pid,
+            int sequence,
+            string actionName)
+        {
+            if (string.IsNullOrEmpty(localStateDir) || pid == 0 || sequence <= 0)
+            {
+                return;
+            }
+
+            string trigPath = Path.Combine(
+                localStateDir,
+                "lime_kill_trig_" + pid.ToString(CultureInfo.InvariantCulture) + ".txt");
+            string tempPath = trigPath + "." + sequence.ToString(CultureInfo.InvariantCulture) + ".tmp";
+            string payload = "seq=" + sequence.ToString(CultureInfo.InvariantCulture) + "\naction=" + actionName + "\n";
+            TryWriteFileAtomically(trigPath, tempPath, payload);
         }
 
         private static void TryWritePinAck(
@@ -481,13 +1552,47 @@ namespace LimePinHelper
             string payload = sequence.ToString(CultureInfo.InvariantCulture)
                 + "|" + (actualTopMost ? "1" : "0")
                 + "|" + hwnd.ToInt64().ToString("X", CultureInfo.InvariantCulture);
+            TryWriteFileAtomically(ackPath, tempPath, payload);
+        }
 
+        private static string TryReadFileText(string path)
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    if (!File.Exists(path))
+                    {
+                        return null;
+                    }
+
+                    using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (StreamReader reader = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        return reader.ReadToEnd();
+                    }
+                }
+                catch (IOException)
+                {
+                    Thread.Sleep(15);
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
+        private static void TryWriteFileAtomically(string targetPath, string tempPath, string payload)
+        {
             for (int attempt = 0; attempt < 5; attempt++)
             {
                 try
                 {
                     File.WriteAllText(tempPath, payload, Encoding.UTF8);
-                    File.Copy(tempPath, ackPath, true);
+                    File.Copy(tempPath, targetPath, true);
                     try
                     {
                         File.Delete(tempPath);
@@ -509,11 +1614,11 @@ namespace LimePinHelper
             }
         }
 
-        private static void SignalExistingGuardian(string stopEventName)
+        private static void SignalNamedEvent(string eventName)
         {
             try
             {
-                EventWaitHandle existing = EventWaitHandle.OpenExisting(stopEventName);
+                EventWaitHandle existing = EventWaitHandle.OpenExisting(eventName);
                 try
                 {
                     existing.Set();
@@ -547,6 +1652,29 @@ namespace LimePinHelper
             }
         }
 
+        private static bool IsProcessAlive(uint pid)
+        {
+            if (pid == 0)
+            {
+                return false;
+            }
+
+            IntPtr handle = OpenProcess(ProcessSynchronize, false, pid);
+            if (handle == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            try
+            {
+                return WaitForSingleObject(handle, 0) == WaitTimeout;
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
+        }
+
         private static bool ApplyAndVerifyTopMost(IntPtr hwnd, bool shouldPin, int maxAttempts, int retryDelayMs)
         {
             IntPtr insertAfter = shouldPin ? HwndTopMost : HwndNoTopMost;
@@ -571,186 +1699,6 @@ namespace LimePinHelper
             }
 
             return IsWindowTopMost(hwnd) == shouldPin;
-        }
-
-        private static void RunPinGuardian(IntPtr targetWindow, uint targetPid, string stopEventName)
-        {
-            IntPtr processHandle = IntPtr.Zero;
-            IntPtr foregroundHook = IntPtr.Zero;
-            IntPtr moveRestoreHook = IntPtr.Zero;
-            EventWaitHandle stopEvent = null;
-
-            WinEventDelegate callback = delegate(
-                IntPtr hWinEventHook,
-                uint eventType,
-                IntPtr eventHwnd,
-                int idObject,
-                int idChild,
-                uint dwEventThread,
-                uint dwmsEventTime)
-            {
-                if (!IsWindow(targetWindow))
-                {
-                    PostQuitMessage(0);
-                    return;
-                }
-
-                if (!IsWindowVisible(targetWindow) || IsIconic(targetWindow))
-                {
-                    return;
-                }
-
-                if (!IsWindowTopMost(targetWindow))
-                {
-                    SetWindowPos(targetWindow, HwndTopMost, 0, 0, 0, 0, TopMostFlags);
-                    return;
-                }
-
-                // If another NON-topmost window became foreground and somehow ended up above
-                // our pinned ApplicationFrameWindow in Z-order (Win11 Shell/DWM desync), re-assert topmost.
-                if (eventType == EventSystemForeground
-                    && eventHwnd != IntPtr.Zero
-                    && eventHwnd != targetWindow
-                    && IsWindow(eventHwnd)
-                    && !IsWindowTopMost(eventHwnd)
-                    && IsWindowAbove(eventHwnd, targetWindow))
-                {
-                    SetWindowPos(targetWindow, HwndTopMost, 0, 0, 0, 0, TopMostFlags);
-                }
-            };
-
-            try
-            {
-                bool createdNew;
-                stopEvent = new EventWaitHandle(false, EventResetMode.ManualReset, stopEventName, out createdNew);
-                stopEvent.Reset();
-
-                if (targetPid != 0)
-                {
-                    processHandle = OpenProcess(ProcessSynchronize, false, targetPid);
-                }
-
-                foregroundHook = SetWinEventHook(
-                    EventSystemForeground,
-                    EventSystemForeground,
-                    IntPtr.Zero,
-                    callback,
-                    0,
-                    0,
-                    WinEventOutOfContext | WinEventSkipOwnProcess);
-
-                moveRestoreHook = SetWinEventHook(
-                    EventSystemMoveSizeEnd,
-                    EventSystemMinimizeEnd,
-                    IntPtr.Zero,
-                    callback,
-                    0,
-                    0,
-                    WinEventOutOfContext | WinEventSkipOwnProcess);
-
-                IntPtr stopHandle = stopEvent.SafeWaitHandle.DangerousGetHandle();
-                IntPtr[] waitHandles = processHandle != IntPtr.Zero
-                    ? new IntPtr[] { stopHandle, processHandle }
-                    : new IntPtr[] { stopHandle };
-
-                while (true)
-                {
-                    if (!IsWindow(targetWindow) || stopEvent.WaitOne(0))
-                    {
-                        break;
-                    }
-
-                    uint waitResult = MsgWaitForMultipleObjects(
-                        (uint)waitHandles.Length,
-                        waitHandles,
-                        false,
-                        500,
-                        QsAllInput);
-
-                    if (waitResult == WaitObject0 || waitResult == WaitFailed)
-                    {
-                        break;
-                    }
-
-                    if (processHandle != IntPtr.Zero && waitResult == WaitObject0 + 1)
-                    {
-                        break;
-                    }
-
-                    if (waitResult == WaitObject0 + (uint)waitHandles.Length)
-                    {
-                        Msg msg;
-                        bool quit = false;
-                        while (PeekMessage(out msg, IntPtr.Zero, 0, 0, PmRemove))
-                        {
-                            if (msg.Message == WmQuit)
-                            {
-                                quit = true;
-                                break;
-                            }
-
-                            TranslateMessage(ref msg);
-                            DispatchMessage(ref msg);
-                        }
-
-                        if (quit)
-                        {
-                            break;
-                        }
-                    }
-                    else if (waitResult == WaitTimeout)
-                    {
-                        if (!IsWindow(targetWindow))
-                        {
-                            break;
-                        }
-
-                        if (IsWindowVisible(targetWindow) && !IsIconic(targetWindow))
-                        {
-                            if (!IsWindowTopMost(targetWindow))
-                            {
-                                SetWindowPos(targetWindow, HwndTopMost, 0, 0, 0, 0, TopMostFlags);
-                            }
-                            else
-                            {
-                                IntPtr fg = GetForegroundWindow();
-                                if (fg != IntPtr.Zero
-                                    && fg != targetWindow
-                                    && IsWindow(fg)
-                                    && !IsWindowTopMost(fg)
-                                    && IsWindowAbove(fg, targetWindow))
-                                {
-                                    SetWindowPos(targetWindow, HwndTopMost, 0, 0, 0, 0, TopMostFlags);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                if (foregroundHook != IntPtr.Zero)
-                {
-                    UnhookWinEvent(foregroundHook);
-                }
-
-                if (moveRestoreHook != IntPtr.Zero)
-                {
-                    UnhookWinEvent(moveRestoreHook);
-                }
-
-                if (processHandle != IntPtr.Zero)
-                {
-                    CloseHandle(processHandle);
-                }
-
-                if (stopEvent != null)
-                {
-                    stopEvent.Close();
-                }
-
-                GC.KeepAlive(callback);
-            }
         }
 
         private static bool IsWindowTopMost(IntPtr hwnd)

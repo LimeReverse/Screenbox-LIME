@@ -57,6 +57,7 @@
           <desktop:FullTrustProcess>
             <desktop:ParameterGroup GroupId="Pin" Parameters="pin" />
             <desktop:ParameterGroup GroupId="Unpin" Parameters="unpin" />
+            <desktop:ParameterGroup GroupId="KillSync" Parameters="killsync" />
           </desktop:FullTrustProcess>
         </desktop:Extension>
         <uap:Extension Category="windows.fileTypeAssociation">

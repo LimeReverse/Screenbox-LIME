@@ -2,8 +2,9 @@ using System;
 using System.Linq;
 using CommunityToolkit.Mvvm.DependencyInjection;
 using Screenbox.Core.ViewModels;
-using Windows.UI.Xaml;
 using Windows.Globalization;
+using Windows.UI.Core;
+using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Documents;
 using Windows.UI.Xaml.Navigation;
@@ -37,6 +38,8 @@ public sealed partial class SettingsPage : Page
 
     private static readonly string[] _languageOptions = [SystemDefaultLanguage, .. ApplicationLanguages.ManifestLanguages];
 
+    private CoreWindow? _coreWindow;
+
     public SettingsPage()
     {
         this.InitializeComponent();
@@ -52,6 +55,15 @@ public sealed partial class SettingsPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        if (_coreWindow is null)
+        {
+            _coreWindow = CoreWindow.GetForCurrentThread();
+            if (_coreWindow is not null)
+            {
+                _coreWindow.KeyDown += CoreWindow_OnKeyDown;
+            }
+        }
+
         await ViewModel.LoadLibraryLocations();
         await ViewModel.LoadFrameCaptureFolderAsync();
         await AudioVisualSelector.ViewModel.InitializeVisualizers();
@@ -60,7 +72,26 @@ public sealed partial class SettingsPage : Page
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
+        if (_coreWindow is not null)
+        {
+            _coreWindow.KeyDown -= CoreWindow_OnKeyDown;
+            _coreWindow = null;
+        }
+
         ViewModel.OnNavigatedFrom();
+    }
+
+    private void CoreWindow_OnKeyDown(CoreWindow sender, KeyEventArgs args)
+    {
+        if (!ViewModel.IsPickingKillSwitchKey || args.KeyStatus.WasKeyDown)
+        {
+            return;
+        }
+
+        if (ViewModel.TryCaptureKillSwitchKey(args.VirtualKey))
+        {
+            args.Handled = true;
+        }
     }
 
     private async void ManageSystemIndexingCard_Click(object sender, Windows.UI.Xaml.RoutedEventArgs e)

@@ -37,6 +37,9 @@ public sealed partial class PlayerPage : Page
 
     private readonly DispatcherQueueTimer _delayFlyoutOpenTimer;
     private CancellationTokenSource? _animationCancellationTokenSource;
+    private CoreWindow? _coreWindow;
+    private bool _pointerOverPlayerControls;
+    private bool _pointerOverTitleBar;
     private bool _startup;
 
     public PlayerPage()
@@ -113,6 +116,17 @@ public sealed partial class PlayerPage : Page
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        if (_coreWindow is null)
+        {
+            _coreWindow = CoreWindow.GetForCurrentThread();
+            if (_coreWindow is not null)
+            {
+                _coreWindow.PointerExited += CoreWindow_OnPointerExited;
+            }
+        }
+
+        ViewModel.SyncTitleBarCaptionButtons();
+
         if (LayoutRoot.Transitions.Count != 0) return;
         PaneThemeTransition transition = new()
         {
@@ -127,6 +141,61 @@ public sealed partial class PlayerPage : Page
             // Focus can fail if player is file activated
             // Controls are disabled by default until playback is ready
             PlayerControls.FocusFirstButton();
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_coreWindow is not null)
+        {
+            _coreWindow.PointerExited -= CoreWindow_OnPointerExited;
+            _coreWindow = null;
+        }
+
+        _pointerOverPlayerControls = false;
+        _pointerOverTitleBar = false;
+        ViewModel.PointerOverControls = false;
+    }
+
+    private void CoreWindow_OnPointerExited(CoreWindow sender, PointerEventArgs args)
+    {
+        _pointerOverPlayerControls = false;
+        _pointerOverTitleBar = false;
+        ViewModel.OnPointerExitedWindow();
+    }
+
+    private void PlayerControls_OnPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _pointerOverPlayerControls = true;
+        UpdatePointerOverControls();
+    }
+
+    private void PlayerControls_OnPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _pointerOverPlayerControls = false;
+        UpdatePointerOverControls();
+    }
+
+    private void PlayerTitleBar_OnPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _pointerOverTitleBar = true;
+        UpdatePointerOverControls();
+    }
+
+    private void PlayerTitleBar_OnPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _pointerOverTitleBar = false;
+        UpdatePointerOverControls();
+    }
+
+    private void UpdatePointerOverControls()
+    {
+        bool isOver = _pointerOverPlayerControls || _pointerOverTitleBar;
+        bool wasOver = ViewModel.PointerOverControls;
+        ViewModel.PointerOverControls = isOver;
+        if (!isOver && wasOver)
+        {
+            ViewModel.DelayHideControls();
         }
     }
 
@@ -386,6 +455,7 @@ public sealed partial class PlayerPage : Page
         LayoutRoot.RequestedTheme = !ViewModel.AudioOnly && ViewModel.PlayerVisibility == PlayerVisibilityState.Visible
             ? ElementTheme.Dark
             : ElementTheme.Default;
+        ViewModel.SyncTitleBarCaptionButtons();
     }
 
     private void PlayQueueFlyout_OnOpening(object sender, object e)
@@ -404,6 +474,7 @@ public sealed partial class PlayerPage : Page
     private void OnActualThemeChanged(FrameworkElement sender, object args)
     {
         UpdateBackgroundAcrylicOpacity(ActualTheme);
+        ViewModel.SyncTitleBarCaptionButtons();
     }
 
     private void UpdateBackgroundAcrylicOpacity(ElementTheme theme)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,7 +9,6 @@ using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Messaging.Messages;
 using CommunityToolkit.WinUI;
-
 using Screenbox.Core.Contexts;
 using Screenbox.Core.Enums;
 using Screenbox.Core.Factories;
@@ -17,6 +17,7 @@ using Screenbox.Core.Messages;
 using Screenbox.Core.Models;
 using Screenbox.Core.Playback;
 using Screenbox.Core.Services;
+using Windows.ApplicationModel.Core;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Media.Playback;
@@ -99,6 +100,8 @@ public sealed partial class PlayerPageViewModel : ObservableRecipient,
 
     public bool SeekBarPointerInteracting { get; set; }
 
+    public bool PointerOverControls { get; set; }
+
     public bool IsPlayerVisibilityVisible => PlayerVisibility is PlayerVisibilityState.Visible;
 
     private IMediaPlayer? MediaPlayer => _playerContext.MediaPlayer;
@@ -153,6 +156,8 @@ public sealed partial class PlayerPageViewModel : ObservableRecipient,
         // Strong reference handlers. No need to unsubscribe since PlayerPageViewModel has the same lifetime as the app.
         FocusManager.GotFocus += FocusManagerOnFocusChanged;
         navigationService.Navigated += OnNavigationServiceNavigated;
+        _playerSettings.PropertyChanged += OnPlayerSettingsPropertyChanged;
+        _windowService.KillSwitchTriggered += OnKillSwitchTriggered;
 
         if (MediaPlayer != null)
         {
@@ -366,6 +371,32 @@ public sealed partial class PlayerPageViewModel : ObservableRecipient,
 
         if (SeekBarPointerInteracting) return;
         DelayHideControls();
+    }
+
+    /// <summary>
+    /// Immediately hides on-screen controls when the pointer exits the application window bounds.
+    /// </summary>
+    public void OnPointerExitedWindow()
+    {
+        PointerOverControls = false;
+        if (!_playerSettings.HideControlsOnPointerExit || SeekBarPointerInteracting)
+        {
+            return;
+        }
+
+        _controlsVisibilityTimer.Stop();
+        TryHideControls(skipFocusCheck: true);
+    }
+
+    /// <summary>
+    /// Synchronizes system title bar caption button visibility with the current player controls state.
+    /// </summary>
+    public void SyncTitleBarCaptionButtons()
+    {
+        bool hideCaptionButtons = ControlsHidden &&
+            PlayerVisibility == PlayerVisibilityState.Visible &&
+            _playerSettings.HideTitleBarButtonsWhenControlsHidden;
+        _windowService.SetTitleBarCaptionButtonsVisible(!hideCaptionButtons);
     }
 
     /// <summary>
@@ -718,12 +749,14 @@ public sealed partial class PlayerPageViewModel : ObservableRecipient,
             _windowService.ShowCursor();
         }
 
+        SyncTitleBarCaptionButtons();
         Messenger.Send(new PlayerControlsVisibilityChangedMessage(!value));
     }
 
     partial void OnPlayerVisibilityChanged(PlayerVisibilityState value)
     {
         if (value != PlayerVisibilityState.Visible) ControlsHidden = false;
+        SyncTitleBarCaptionButtons();
     }
 
     [RelayCommand]
@@ -762,17 +795,19 @@ public sealed partial class PlayerPageViewModel : ObservableRecipient,
         if (PlayerVisibility != PlayerVisibilityState.Visible || shouldCheckPlaying ||
             SeekBarPointerInteracting || AudioOnly || ControlsHidden) return false;
 
+        if (PointerOverControls && !skipFocusCheck) return false;
+
         if (!skipFocusCheck)
         {
             Control? focused = FocusManager.GetFocusedElement() as Control;
             // Don't hide controls when a Slider is in focus since user can interact with Slider
             // using arrow keys without affecting focus.
             if (focused is Slider { IsFocusEngaged: true }) return false;
-
-            // Do not hide controls while a popup is open.
-            bool isPopupOpen = VisualTreeHelper.GetOpenPopups(Window.Current).Any();
-            if (isPopupOpen) return false;
         }
+
+        // Do not hide controls while a popup or flyout is open (even on pointer exit).
+        bool isPopupOpen = Window.Current is not null && VisualTreeHelper.GetOpenPopups(Window.Current).Any();
+        if (isPopupOpen) return false;
 
         ControlsHidden = true;
 
@@ -782,12 +817,70 @@ public sealed partial class PlayerPageViewModel : ObservableRecipient,
         return true;
     }
 
-    private void DelayHideControls()
+    public void DelayHideControls()
     {
         if (PlayerVisibility != PlayerVisibilityState.Visible || AudioOnly) return;
 
         int delayInSeconds = _playerSettings.ControlsHideDelay;
-        _controlsVisibilityTimer.Debounce(() => TryHideControls(), TimeSpan.FromSeconds(delayInSeconds));
+        TimeSpan delay = delayInSeconds <= 0
+            ? TimeSpan.FromMilliseconds(180)
+            : TimeSpan.FromSeconds(delayInSeconds);
+        _controlsVisibilityTimer.Debounce(() => TryHideControls(), delay);
+    }
+
+    private void OnPlayerSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(PlayerSettingsContext.HideTitleBarButtonsWhenControlsHidden))
+        {
+            _dispatcherQueue.TryEnqueue(SyncTitleBarCaptionButtons);
+        }
+    }
+
+    private void OnKillSwitchTriggered(object? sender, KillSwitchAction action)
+    {
+        // Immediately stop playback before UI dispatch completes to prevent any audio leak.
+        if (MediaPlayer is { } player)
+        {
+            try
+            {
+                player.Pause();
+                player.PlaybackItem = null;
+            }
+            catch (Exception)
+            {
+                // Best-effort immediate silence on panic kill switch.
+            }
+        }
+
+        _dispatcherQueue.TryEnqueue(() =>
+        {
+            try
+            {
+                Messenger.Send(new ClearQueueMessage());
+            }
+            catch (Exception)
+            {
+                // Best-effort queue teardown.
+            }
+
+            if (action == KillSwitchAction.CloseApp)
+            {
+                try
+                {
+                    CoreApplication.Exit();
+                }
+                catch (Exception)
+                {
+                    Application.Current.Exit();
+                }
+
+                return;
+            }
+
+            ControlsHidden = false;
+            PlayerVisibility = PlayerVisibilityState.Hidden;
+            SyncTitleBarCaptionButtons();
+        });
     }
 
     private void OverrideControlsDelayHide(int delay = 400)

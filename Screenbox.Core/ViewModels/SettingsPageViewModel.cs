@@ -35,6 +35,19 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
     [ObservableProperty] public partial string GlobalArguments { get; set; } = string.Empty;
     [ObservableProperty] public partial bool IsRelaunchRequired { get; set; }
     [ObservableProperty] public partial StorageFolder? FrameCaptureFolder { get; set; }
+    [ObservableProperty] public partial bool KillSwitchEnabled { get; set; }
+    [ObservableProperty] public partial KillSwitchAction KillSwitchAction { get; set; }
+    [ObservableProperty] public partial bool KillSwitchUseEscape { get; set; }
+    [ObservableProperty] public partial bool KillSwitchUseBacktick { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(KillSwitchCustomKeyLabel))]
+    [NotifyPropertyChangedFor(nameof(HasKillSwitchCustomKey))]
+    public partial int KillSwitchCustomKey { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PickKillSwitchKeyButtonLabel))]
+    public partial bool IsPickingKillSwitchKey { get; set; }
 
     [ObservableProperty] public partial IReadOnlyList<StorageFolder> MusicLocations { get; set; } = [];
 
@@ -48,12 +61,21 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
 
     public IReadOnlyList<int> PlayerSeekStepOptions { get; } = new[] { 5, 10, 15, 20, 30 };
 
-    public IReadOnlyList<int> PlayerControlsHideDelayOptions { get; } = new[] { 1, 2, 3, 4, 5 };
+    public IReadOnlyList<int> PlayerControlsHideDelayOptions { get; } = new[] { 0, 1, 2, 3, 4, 5 };
+
+    public IReadOnlyList<KillSwitchAction> KillSwitchActionOptions { get; } = Enum.GetValues<KillSwitchAction>();
 
     public IReadOnlyList<PlaybackActionKind> GestureOptions { get; } = Enum.GetValues<PlaybackActionKind>();
 
+    public bool HasKillSwitchCustomKey => KillSwitchCustomKey > 0;
+
+    public string KillSwitchCustomKeyLabel => FormatVirtualKeyName(KillSwitchCustomKey);
+
+    public string PickKillSwitchKeyButtonLabel => IsPickingKillSwitchKey ? "Press any key..." : "Pick key...";
+
     private static readonly int[] _volumeOptions = [100, 125, 150, 200];
 
+    private readonly IWindowService _windowService;
     private readonly IFilesService _filesService;
     private readonly LibraryContext _libraryContext;
     private readonly ILibraryCoordinator _libraryCoordinator;
@@ -63,6 +85,7 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
     private readonly DeviceWatcher? _portableStorageDeviceWatcher;
     private readonly IPlaybackProgressTracker _playbackProgressTracker;
     private readonly ILogger<SettingsPageViewModel> _logger;
+    private readonly bool _isInitialized;
     private static InitialValues? _initialValues;
     private StorageLibrary? _videosLibrary;
     private StorageLibrary? _musicLibrary;
@@ -80,6 +103,7 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
         LibrarySettingsContext librarySettings,
         PlaybackSettingsContext playbackSettings,
         GeneralSettingsContext generalSettings,
+        IWindowService windowService,
         IFilesService filesService,
         LibraryContext libraryContext,
         ILibraryCoordinator libraryCoordinator,
@@ -91,6 +115,7 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
         LibrarySettings = librarySettings;
         PlaybackSettings = playbackSettings;
         GeneralSettings = generalSettings;
+        _windowService = windowService;
         _filesService = filesService;
         _libraryContext = libraryContext;
         _libraryCoordinator = libraryCoordinator;
@@ -115,6 +140,12 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
         AdvancedMode = PlayerSettings.AdvancedMode;
         VideoUpscaling = (int)PlayerSettings.VideoUpscale;
         GlobalArguments = PlayerSettings.GlobalArguments;
+        KillSwitchEnabled = PlayerSettings.KillSwitchEnabled;
+        KillSwitchAction = PlayerSettings.KillSwitchAction;
+        KillSwitchUseEscape = PlayerSettings.KillSwitchUseEscape;
+        KillSwitchUseBacktick = PlayerSettings.KillSwitchUseBacktick;
+        KillSwitchCustomKey = PlayerSettings.KillSwitchCustomKey;
+        _isInitialized = true;
 
         // Setting initial values for relaunch check
         _initialValues ??= new InitialValues(GlobalArguments, AdvancedMode, VideoUpscaling, Language);
@@ -164,6 +195,76 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
 
         PlayerSettings.GlobalArguments = sanitized;
         CheckForRelaunch();
+    }
+
+    partial void OnKillSwitchEnabledChanged(bool value)
+    {
+        if (!_isInitialized) return;
+        PlayerSettings.KillSwitchEnabled = value;
+        if (!value)
+        {
+            IsPickingKillSwitchKey = false;
+        }
+
+        SyncKillSwitch();
+    }
+
+    partial void OnKillSwitchActionChanged(KillSwitchAction value)
+    {
+        if (!_isInitialized) return;
+        PlayerSettings.KillSwitchAction = value;
+        SyncKillSwitch();
+    }
+
+    partial void OnKillSwitchUseEscapeChanged(bool value)
+    {
+        if (!_isInitialized) return;
+        PlayerSettings.KillSwitchUseEscape = value;
+        SyncKillSwitch();
+    }
+
+    partial void OnKillSwitchUseBacktickChanged(bool value)
+    {
+        if (!_isInitialized) return;
+        PlayerSettings.KillSwitchUseBacktick = value;
+        SyncKillSwitch();
+    }
+
+    partial void OnKillSwitchCustomKeyChanged(int value)
+    {
+        if (!_isInitialized) return;
+        PlayerSettings.KillSwitchCustomKey = value;
+        SyncKillSwitch();
+    }
+
+    [RelayCommand]
+    private void TogglePickKillSwitchKey()
+    {
+        IsPickingKillSwitchKey = !IsPickingKillSwitchKey;
+    }
+
+    [RelayCommand]
+    private void ClearKillSwitchCustomKey()
+    {
+        IsPickingKillSwitchKey = false;
+        KillSwitchCustomKey = 0;
+    }
+
+    /// <summary>
+    /// Captures a virtual key press while custom kill-switch key picking mode is active.
+    /// </summary>
+    /// <param name="key">The pressed virtual key.</param>
+    /// <returns><see langword="true"/> if the key was captured; otherwise, <see langword="false"/>.</returns>
+    public bool TryCaptureKillSwitchKey(VirtualKey key)
+    {
+        if (!IsPickingKillSwitchKey) return false;
+
+        int vk = (int)key;
+        if (vk <= 0 || vk >= 255) return false;
+
+        IsPickingKillSwitchKey = false;
+        KillSwitchCustomKey = vk;
+        return true;
     }
 
     [RelayCommand]
@@ -266,6 +367,7 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
 
     public void OnNavigatedFrom()
     {
+        IsPickingKillSwitchKey = false;
         if (SystemInformation.IsXbox)
             _portableStorageDeviceWatcher?.Stop();
     }
@@ -380,6 +482,69 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
             Messenger.Send(new NotificationMessage(NotificationLevel.Error, NotificationKind.None, message: e.Message));
             _logger.LogError(e, "Failed to refresh the videos library from settings.");
         }
+    }
+
+    private void SyncKillSwitch()
+    {
+        _ = _windowService.SyncKillSwitchAsync(
+            PlayerSettings.KillSwitchEnabled,
+            PlayerSettings.KillSwitchAction,
+            PlayerSettings.GetActiveKillSwitchKeys());
+    }
+
+    private static string FormatVirtualKeyName(int vk)
+    {
+        if (vk <= 0) return "None";
+
+        return vk switch
+        {
+            0x08 => "Backspace",
+            0x09 => "Tab",
+            0x0D => "Enter",
+            0x10 => "Shift",
+            0x11 => "Ctrl",
+            0x12 => "Alt",
+            0x13 => "Pause",
+            0x14 => "Caps Lock",
+            0x1B => "Esc",
+            0x20 => "Space",
+            0x21 => "Page Up",
+            0x22 => "Page Down",
+            0x23 => "End",
+            0x24 => "Home",
+            0x25 => "Left",
+            0x26 => "Up",
+            0x27 => "Right",
+            0x28 => "Down",
+            0x2C => "Print Screen",
+            0x2D => "Insert",
+            0x2E => "Delete",
+            >= 0x30 and <= 0x39 => ((char)vk).ToString(),
+            >= 0x41 and <= 0x5A => ((char)vk).ToString(),
+            >= 0x60 and <= 0x69 => $"Num {vk - 0x60}",
+            0x6A => "Num *",
+            0x6B => "Num +",
+            0x6D => "Num -",
+            0x6E => "Num .",
+            0x6F => "Num /",
+            >= 0x70 and <= 0x87 => $"F{vk - 0x6F}",
+            0x90 => "Num Lock",
+            0x91 => "Scroll Lock",
+            0xBA => ";",
+            0xBB => "=",
+            0xBC => ",",
+            0xBD => "-",
+            0xBE => ".",
+            0xBF => "/",
+            0xC0 => "` (~)",
+            0xDB => "[",
+            0xDC => "\\",
+            0xDD => "]",
+            0xDE => "'",
+            _ => Enum.IsDefined((VirtualKey)vk)
+                ? ((VirtualKey)vk).ToString()
+                : $"Key 0x{vk:X2}"
+        };
     }
 
     private void CheckForRelaunch()

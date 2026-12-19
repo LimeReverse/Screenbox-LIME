@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Screenbox.Core.Enums;
 using Windows.Foundation;
@@ -19,11 +21,26 @@ public interface IWindowService
     public Task<bool> TryEnterCompactLayoutAsync(Size viewSize);
 
     /// <summary>
+    /// Occurs when the global double-tap kill switch is triggered.
+    /// </summary>
+    public event EventHandler<KillSwitchAction>? KillSwitchTriggered;
+
+    /// <summary>
     /// Pins or unpins the application window always on top in place without changing its size or position.
     /// </summary>
     /// <param name="pinned"><see langword="true"/> to pin the window on top; <see langword="false"/> to unpin it.</param>
     /// <returns><see langword="true"/> if the pin state was updated; otherwise, <see langword="false"/>.</returns>
     public Task<bool> TrySetPinnedAsync(bool pinned);
+
+    /// <summary>
+    /// Synchronizes global double-tap kill switch configuration with the Win32 helper process.
+    /// </summary>
+    public Task SyncKillSwitchAsync(bool enabled, KillSwitchAction action, IReadOnlyList<int> virtualKeys);
+
+    /// <summary>
+    /// Shows or hides the system title bar caption buttons while keeping pointer hover feedback visible.
+    /// </summary>
+    public void SetTitleBarCaptionButtonsVisible(bool visible);
     Size GetMaxWindowSize();
 
     /// <summary>

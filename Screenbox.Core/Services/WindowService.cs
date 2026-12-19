@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -11,6 +12,8 @@ using Windows.Foundation;
 using Windows.Foundation.Metadata;
 using Windows.Graphics.Display;
 using Windows.Storage;
+using Windows.System;
+using Windows.UI;
 using Windows.UI.Core;
 using Windows.UI.ViewManagement;
 using Windows.UI.WindowManagement;
@@ -25,14 +28,26 @@ public sealed class WindowService : IWindowService
     /// <inheritdoc/>
     public bool IsPinned => _windowContext.IsPinned;
 
+    /// <inheritdoc/>
+    public event EventHandler<KillSwitchAction>? KillSwitchTriggered;
+
     private readonly WindowContext _windowContext;
+    private readonly DispatcherQueue? _dispatcherQueue;
     private readonly SemaphoreSlim _pinLock = new(1, 1);
+    private readonly SemaphoreSlim _killLock = new(1, 1);
+    private readonly object _killListenerSync = new();
     private int _pinSequence;
+    private int _killConfigSequence;
+    private int _lastHandledKillTriggerSeq;
+    private bool _killSwitchWasEnabled;
+    private EventWaitHandle? _killTriggerEvent;
+    private RegisteredWaitHandle? _killTriggerWaitHandle;
     private CoreCursor? _cursor;
 
     public WindowService(WindowContext windowContext)
     {
         _windowContext = windowContext;
+        _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
         Window.Current.SizeChanged += OnWindowSizeChanged;
     }
 
@@ -156,17 +171,332 @@ public sealed class WindowService : IWindowService
         }
     }
 
-    private static void WritePinCommand(string cmdPath, int pid, int seq, bool pinned)
+    /// <inheritdoc/>
+    public async Task SyncKillSwitchAsync(bool enabled, KillSwitchAction action, IReadOnlyList<int> virtualKeys)
     {
-        string tempPath = $"{cmdPath}.{pid}.{seq}.tmp";
-        string payload = string.Create(CultureInfo.InvariantCulture, $"{pid}|{seq}|{(pinned ? 1 : 0)}");
+        if (!ApiInformation.IsApiContractPresent("Windows.ApplicationModel.FullTrustAppContract", 1, 0))
+        {
+            return;
+        }
+
+        await _killLock.WaitAsync();
+        try
+        {
+            List<int> validKeys = new();
+            if (virtualKeys is not null)
+            {
+                foreach (int vk in virtualKeys)
+                {
+                    if (vk > 0 && vk < 255 && !validKeys.Contains(vk))
+                    {
+                        validKeys.Add(vk);
+                    }
+                }
+            }
+
+            bool effectiveEnabled = enabled && validKeys.Count > 0;
+            if (!effectiveEnabled && !_killSwitchWasEnabled)
+            {
+                DisposeKillTriggerListener();
+                return;
+            }
+
+            int pid = Environment.ProcessId;
+            int seq = Interlocked.Increment(ref _killConfigSequence);
+            string localFolderPath = ApplicationData.Current.LocalFolder.Path;
+            string cfgPath = Path.Combine(localFolderPath, $"lime_kill_cfg_{pid}.txt");
+            string latestPath = Path.Combine(localFolderPath, "lime_kill_latest.txt");
+
+            WriteKillConfig(cfgPath, latestPath, pid, seq, effectiveEnabled, action, validKeys);
+
+            if (effectiveEnabled)
+            {
+                EnsureKillTriggerListener(localFolderPath, pid);
+            }
+            else
+            {
+                DisposeKillTriggerListener();
+            }
+
+            _killSwitchWasEnabled = effectiveEnabled;
+
+            await FullTrustProcessLauncher.LaunchFullTrustProcessForCurrentAppAsync("KillSync");
+        }
+        catch (Exception)
+        {
+            // Ignore helper launch errors so settings UI never crashes.
+        }
+        finally
+        {
+            _killLock.Release();
+        }
+    }
+
+    /// <inheritdoc/>
+    public void SetTitleBarCaptionButtonsVisible(bool visible)
+    {
+        try
+        {
+            ApplicationViewTitleBar titleBar = ApplicationView.GetForCurrentView().TitleBar;
+            bool isLight = IsLightTheme();
+
+            titleBar.ButtonBackgroundColor = Colors.Transparent;
+            titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+
+            if (isLight)
+            {
+                titleBar.ButtonHoverForegroundColor = Colors.Black;
+                titleBar.ButtonHoverBackgroundColor = Color.FromArgb(0x14, 0x00, 0x00, 0x00);
+                titleBar.ButtonPressedForegroundColor = Color.FromArgb(0x9E, 0x00, 0x00, 0x00);
+                titleBar.ButtonPressedBackgroundColor = Color.FromArgb(0x0A, 0x00, 0x00, 0x00);
+            }
+            else
+            {
+                titleBar.ButtonHoverForegroundColor = Colors.White;
+                titleBar.ButtonHoverBackgroundColor = Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF);
+                titleBar.ButtonPressedForegroundColor = Color.FromArgb(0xC5, 0xFF, 0xFF, 0xFF);
+                titleBar.ButtonPressedBackgroundColor = Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF);
+            }
+
+            if (!visible)
+            {
+                titleBar.ButtonForegroundColor = Colors.Transparent;
+                titleBar.ButtonInactiveForegroundColor = Colors.Transparent;
+            }
+            else if (isLight)
+            {
+                titleBar.ButtonForegroundColor = Colors.Black;
+                titleBar.ButtonInactiveForegroundColor = Color.FromArgb(0x70, 0x00, 0x00, 0x00);
+            }
+            else
+            {
+                titleBar.ButtonForegroundColor = Colors.White;
+                titleBar.ButtonInactiveForegroundColor = Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF);
+            }
+        }
+        catch (Exception)
+        {
+            // Ignore if called before view initialization or off-UI thread.
+        }
+    }
+
+    private static bool IsLightTheme()
+    {
+        if (Window.Current?.Content is FrameworkElement root)
+        {
+            ElementTheme effectiveTheme = root.RequestedTheme != ElementTheme.Default
+                ? root.RequestedTheme
+                : root.ActualTheme;
+            return effectiveTheme == ElementTheme.Light;
+        }
+
+        return false;
+    }
+
+    private void EnsureKillTriggerListener(string localFolderPath, int pid)
+    {
+        lock (_killListenerSync)
+        {
+            if (_killTriggerWaitHandle is not null)
+            {
+                return;
+            }
+
+            string eventName = string.Create(CultureInfo.InvariantCulture, $"Local\\LimeBox_KillTrigger_{pid}");
+            string trigPath = Path.Combine(localFolderPath, $"lime_kill_trig_{pid}.txt");
+
+            _killTriggerEvent = new EventWaitHandle(false, EventResetMode.AutoReset, eventName);
+            _killTriggerWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                _killTriggerEvent,
+                OnKillTriggerSignaled,
+                trigPath,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+    }
+
+    private void DisposeKillTriggerListener()
+    {
+        lock (_killListenerSync)
+        {
+            if (_killTriggerWaitHandle is not null)
+            {
+                try
+                {
+                    _killTriggerWaitHandle.Unregister(null);
+                }
+                catch (Exception)
+                {
+                }
+
+                _killTriggerWaitHandle = null;
+            }
+
+            if (_killTriggerEvent is not null)
+            {
+                try
+                {
+                    _killTriggerEvent.Dispose();
+                }
+                catch (Exception)
+                {
+                }
+
+                _killTriggerEvent = null;
+            }
+        }
+    }
+
+    private void OnKillTriggerSignaled(object? state, bool timedOut)
+    {
+        if (timedOut || state is not string trigPath)
+        {
+            return;
+        }
+
+        if (!TryReadKillTrigger(trigPath, out int seq, out KillSwitchAction action))
+        {
+            return;
+        }
+
+        while (true)
+        {
+            int current = Volatile.Read(ref _lastHandledKillTriggerSeq);
+            if (seq <= current)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _lastHandledKillTriggerSeq, seq, current) == current)
+            {
+                break;
+            }
+        }
+
+        if (action == KillSwitchAction.StopAndHide)
+        {
+            if (_dispatcherQueue is not null)
+            {
+                _dispatcherQueue.TryEnqueue(() => _windowContext.IsPinned = false);
+            }
+            else
+            {
+                _windowContext.IsPinned = false;
+            }
+        }
+
+        try
+        {
+            KillSwitchTriggered?.Invoke(this, action);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static void WriteKillConfig(
+        string cfgPath,
+        string latestPath,
+        int pid,
+        int seq,
+        bool enabled,
+        KillSwitchAction action,
+        List<int> validKeys)
+    {
+        string keysCsv = validKeys.Count > 0
+            ? string.Join(",", validKeys)
+            : string.Empty;
+        string actionValue = action == KillSwitchAction.CloseApp ? "close" : "hide";
+
+        StringBuilder sb = new();
+        sb.Append("pid=").Append(pid.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        sb.Append("seq=").Append(seq.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        sb.Append("enabled=").Append(enabled ? "1" : "0").Append('\n');
+        sb.Append("action=").Append(actionValue).Append('\n');
+        sb.Append("keys=").Append(keysCsv).Append('\n');
+        sb.Append("window_ms=400\n");
+
+        WriteTextAtomically(cfgPath, $"{cfgPath}.{seq}.tmp", sb.ToString());
+        WriteTextAtomically(latestPath, $"{latestPath}.{pid}.{seq}.tmp", pid.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static bool TryReadKillTrigger(string trigPath, out int seq, out KillSwitchAction action)
+    {
+        seq = 0;
+        action = KillSwitchAction.StopAndHide;
 
         for (int attempt = 0; attempt < 4; attempt++)
         {
             try
             {
+                if (!File.Exists(trigPath))
+                {
+                    return false;
+                }
+
+                string content;
+                using (FileStream fs = new(trigPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (StreamReader reader = new(fs, Encoding.UTF8))
+                {
+                    content = reader.ReadToEnd();
+                }
+
+                int parsedSeq = 0;
+                KillSwitchAction parsedAction = KillSwitchAction.StopAndHide;
+
+                string[] lines = content.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                foreach (string rawLine in lines)
+                {
+                    int eq = rawLine.IndexOf('=');
+                    if (eq <= 0)
+                    {
+                        continue;
+                    }
+
+                    string key = rawLine.Substring(0, eq).Trim();
+                    string val = rawLine.Substring(eq + 1).Trim();
+                    if (key.Equals("seq", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedSeq);
+                    }
+                    else if (key.Equals("action", StringComparison.OrdinalIgnoreCase))
+                    {
+                        parsedAction = val.Equals("close", StringComparison.OrdinalIgnoreCase)
+                            ? KillSwitchAction.CloseApp
+                            : KillSwitchAction.StopAndHide;
+                    }
+                }
+
+                if (parsedSeq <= 0)
+                {
+                    return false;
+                }
+
+                seq = parsedSeq;
+                action = parsedAction;
+                return true;
+            }
+            catch (IOException) when (attempt < 3)
+            {
+                Thread.Sleep(15);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static void WriteTextAtomically(string targetPath, string tempPath, string payload)
+    {
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            try
+            {
                 File.WriteAllText(tempPath, payload, Encoding.UTF8);
-                File.Move(tempPath, cmdPath, overwrite: true);
+                File.Move(tempPath, targetPath, overwrite: true);
                 return;
             }
             catch (IOException) when (attempt < 3)
@@ -174,6 +504,13 @@ public sealed class WindowService : IWindowService
                 Thread.Sleep(15);
             }
         }
+    }
+
+    private static void WritePinCommand(string cmdPath, int pid, int seq, bool pinned)
+    {
+        string tempPath = $"{cmdPath}.{pid}.{seq}.tmp";
+        string payload = string.Create(CultureInfo.InvariantCulture, $"{pid}|{seq}|{(pinned ? 1 : 0)}");
+        WriteTextAtomically(cmdPath, tempPath, payload);
     }
 
     private static async Task<bool?> WaitForPinAckAsync(string ackPath, int expectedSeq, TimeSpan timeout)
@@ -315,4 +652,3 @@ public sealed class WindowService : IWindowService
         coreWindow.PointerCursor ??= _cursor;
     }
 }
-
