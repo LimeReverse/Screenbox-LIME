@@ -33,14 +33,14 @@ public interface IWindowService
     public Task<bool> TrySetPinnedAsync(bool pinned);
 
     /// <summary>
-    /// Synchronizes global double-tap kill switch configuration with the Win32 helper process.
+    /// Synchronizes global kill switch configuration (single-key double-tap and multi-key combos) with the Win32 helper process.
     /// </summary>
-    public Task SyncKillSwitchAsync(bool enabled, KillSwitchAction action, IReadOnlyList<int> virtualKeys);
+    public Task SyncKillSwitchAsync(bool enabled, KillSwitchAction action, IReadOnlyList<string> triggerSpecs);
 
     /// <summary>
-    /// Shows or hides the system title bar caption buttons while keeping pointer hover feedback visible.
+    /// Shows or hides the system title bar caption buttons via the Win32 helper when auto-hide is enabled.
     /// </summary>
-    public void SetTitleBarCaptionButtonsVisible(bool visible);
+    public void SetTitleBarCaptionButtonsVisible(bool visible, bool autoHideEnabled);
     Size GetMaxWindowSize();
 
     /// <summary>

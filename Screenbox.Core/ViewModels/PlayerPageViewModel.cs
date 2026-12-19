@@ -393,10 +393,11 @@ public sealed partial class PlayerPageViewModel : ObservableRecipient,
     /// </summary>
     public void SyncTitleBarCaptionButtons()
     {
+        bool autoHideEnabled = _playerSettings.HideTitleBarButtonsWhenControlsHidden;
         bool hideCaptionButtons = ControlsHidden &&
             PlayerVisibility == PlayerVisibilityState.Visible &&
-            _playerSettings.HideTitleBarButtonsWhenControlsHidden;
-        _windowService.SetTitleBarCaptionButtonsVisible(!hideCaptionButtons);
+            autoHideEnabled;
+        _windowService.SetTitleBarCaptionButtonsVisible(!hideCaptionButtons, autoHideEnabled);
     }
 
     /// <summary>
@@ -877,6 +878,8 @@ public sealed partial class PlayerPageViewModel : ObservableRecipient,
                 return;
             }
 
+            _controlsVisibilityTimer.Stop();
+            PointerOverControls = false;
             ControlsHidden = false;
             PlayerVisibility = PlayerVisibilityState.Hidden;
             SyncTitleBarCaptionButtons();

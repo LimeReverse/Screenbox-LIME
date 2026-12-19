@@ -33,7 +33,7 @@ sealed partial class App : Application
 {
     private readonly IServiceProvider _services;
     private readonly ILogger<App> _logger;
-    private bool _killSwitchInitialized;
+    private bool _helperServicesInitialized;
 
     /// <summary>
     /// Initializes the singleton application object.  This is the first line of authored code
@@ -147,7 +147,7 @@ sealed partial class App : Application
         }
 
         Window.Current.Activate();
-        SyncKillSwitchOnStartup();
+        SyncHelperServicesOnStartup();
         var queueService = _services.GetRequiredService<IQueueService>();
         var generalSettings = _services.GetRequiredService<GeneralSettingsContext>();
 
@@ -192,7 +192,7 @@ sealed partial class App : Application
 
         // Ensure the current window is active
         Window.Current.Activate();
-        SyncKillSwitchOnStartup();
+        SyncHelperServicesOnStartup();
 
 #if DEBUG
         if (System.Diagnostics.Debugger.IsAttached)
@@ -243,19 +243,25 @@ sealed partial class App : Application
         }
     }
 
-    private void SyncKillSwitchOnStartup()
+    private void SyncHelperServicesOnStartup()
     {
-        if (_killSwitchInitialized) return;
-        _killSwitchInitialized = true;
+        if (_helperServicesInitialized) return;
+        _helperServicesInitialized = true;
 
         var playerSettings = _services.GetRequiredService<PlayerSettingsContext>();
+        var windowService = _services.GetRequiredService<IWindowService>();
+
         if (playerSettings.KillSwitchEnabled)
         {
-            var windowService = _services.GetRequiredService<IWindowService>();
             _ = windowService.SyncKillSwitchAsync(
                 true,
                 playerSettings.KillSwitchAction,
-                playerSettings.GetActiveKillSwitchKeys());
+                playerSettings.GetActiveKillSwitchTriggers());
+        }
+
+        if (playerSettings.HideTitleBarButtonsWhenControlsHidden)
+        {
+            windowService.SetTitleBarCaptionButtonsVisible(true, true);
         }
     }
 

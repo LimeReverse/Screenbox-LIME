@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -41,13 +42,20 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
     [ObservableProperty] public partial bool KillSwitchUseBacktick { get; set; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(KillSwitchCustomKeyLabel))]
-    [NotifyPropertyChangedFor(nameof(HasKillSwitchCustomKey))]
-    public partial int KillSwitchCustomKey { get; set; }
+    [NotifyPropertyChangedFor(nameof(KillSwitchCustomTrigger1Label))]
+    [NotifyPropertyChangedFor(nameof(HasKillSwitchCustomTrigger1))]
+    public partial string KillSwitchCustomTrigger1 { get; set; } = string.Empty;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PickKillSwitchKeyButtonLabel))]
-    public partial bool IsPickingKillSwitchKey { get; set; }
+    [NotifyPropertyChangedFor(nameof(KillSwitchCustomTrigger2Label))]
+    [NotifyPropertyChangedFor(nameof(HasKillSwitchCustomTrigger2))]
+    public partial string KillSwitchCustomTrigger2 { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsPickingKillSwitchKey))]
+    [NotifyPropertyChangedFor(nameof(PickKillSwitchKey1ButtonLabel))]
+    [NotifyPropertyChangedFor(nameof(PickKillSwitchKey2ButtonLabel))]
+    public partial int PickingKillSwitchSlot { get; set; }
 
     [ObservableProperty] public partial IReadOnlyList<StorageFolder> MusicLocations { get; set; } = [];
 
@@ -67,11 +75,19 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
 
     public IReadOnlyList<PlaybackActionKind> GestureOptions { get; } = Enum.GetValues<PlaybackActionKind>();
 
-    public bool HasKillSwitchCustomKey => KillSwitchCustomKey > 0;
+    public bool IsPickingKillSwitchKey => PickingKillSwitchSlot != 0;
 
-    public string KillSwitchCustomKeyLabel => FormatVirtualKeyName(KillSwitchCustomKey);
+    public bool HasKillSwitchCustomTrigger1 => !string.IsNullOrEmpty(KillSwitchCustomTrigger1);
 
-    public string PickKillSwitchKeyButtonLabel => IsPickingKillSwitchKey ? "Press any key..." : "Pick key...";
+    public bool HasKillSwitchCustomTrigger2 => !string.IsNullOrEmpty(KillSwitchCustomTrigger2);
+
+    public string KillSwitchCustomTrigger1Label => FormatTriggerSpec(KillSwitchCustomTrigger1);
+
+    public string KillSwitchCustomTrigger2Label => FormatTriggerSpec(KillSwitchCustomTrigger2);
+
+    public string PickKillSwitchKey1ButtonLabel => PickingKillSwitchSlot == 1 ? "Press 1 or 2 keys..." : "Pick key(s)...";
+
+    public string PickKillSwitchKey2ButtonLabel => PickingKillSwitchSlot == 2 ? "Press 1 or 2 keys..." : "Pick key(s)...";
 
     private static readonly int[] _volumeOptions = [100, 125, 150, 200];
 
@@ -85,6 +101,8 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
     private readonly DeviceWatcher? _portableStorageDeviceWatcher;
     private readonly IPlaybackProgressTracker _playbackProgressTracker;
     private readonly ILogger<SettingsPageViewModel> _logger;
+    private readonly List<int> _captureHeldKeys = new(2);
+    private readonly HashSet<int> _suppressKeyUpAfterCapture = new();
     private readonly bool _isInitialized;
     private static InitialValues? _initialValues;
     private StorageLibrary? _videosLibrary;
@@ -144,7 +162,8 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
         KillSwitchAction = PlayerSettings.KillSwitchAction;
         KillSwitchUseEscape = PlayerSettings.KillSwitchUseEscape;
         KillSwitchUseBacktick = PlayerSettings.KillSwitchUseBacktick;
-        KillSwitchCustomKey = PlayerSettings.KillSwitchCustomKey;
+        KillSwitchCustomTrigger1 = PlayerSettings.KillSwitchCustomTrigger1;
+        KillSwitchCustomTrigger2 = PlayerSettings.KillSwitchCustomTrigger2;
         _isInitialized = true;
 
         // Setting initial values for relaunch check
@@ -203,7 +222,7 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
         PlayerSettings.KillSwitchEnabled = value;
         if (!value)
         {
-            IsPickingKillSwitchKey = false;
+            CancelKillSwitchKeyCapture();
         }
 
         SyncKillSwitch();
@@ -230,41 +249,149 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
         SyncKillSwitch();
     }
 
-    partial void OnKillSwitchCustomKeyChanged(int value)
+    partial void OnKillSwitchCustomTrigger1Changed(string value)
     {
         if (!_isInitialized) return;
-        PlayerSettings.KillSwitchCustomKey = value;
+        PlayerSettings.KillSwitchCustomTrigger1 = value;
+        SyncKillSwitch();
+    }
+
+    partial void OnKillSwitchCustomTrigger2Changed(string value)
+    {
+        if (!_isInitialized) return;
+        PlayerSettings.KillSwitchCustomTrigger2 = value;
         SyncKillSwitch();
     }
 
     [RelayCommand]
-    private void TogglePickKillSwitchKey()
+    private void TogglePickKillSwitchSlot1()
     {
-        IsPickingKillSwitchKey = !IsPickingKillSwitchKey;
+        TogglePickKillSwitchSlot(1);
     }
 
     [RelayCommand]
-    private void ClearKillSwitchCustomKey()
+    private void TogglePickKillSwitchSlot2()
     {
-        IsPickingKillSwitchKey = false;
-        KillSwitchCustomKey = 0;
+        TogglePickKillSwitchSlot(2);
+    }
+
+    [RelayCommand]
+    private void ClearKillSwitchCustomTrigger1()
+    {
+        if (PickingKillSwitchSlot == 1)
+        {
+            CancelKillSwitchKeyCapture();
+        }
+
+        KillSwitchCustomTrigger1 = string.Empty;
+    }
+
+    [RelayCommand]
+    private void ClearKillSwitchCustomTrigger2()
+    {
+        if (PickingKillSwitchSlot == 2)
+        {
+            CancelKillSwitchKeyCapture();
+        }
+
+        KillSwitchCustomTrigger2 = string.Empty;
     }
 
     /// <summary>
-    /// Captures a virtual key press while custom kill-switch key picking mode is active.
+    /// Handles a key-down event during custom kill-switch 1-or-2-key capture mode.
     /// </summary>
     /// <param name="key">The pressed virtual key.</param>
-    /// <returns><see langword="true"/> if the key was captured; otherwise, <see langword="false"/>.</returns>
-    public bool TryCaptureKillSwitchKey(VirtualKey key)
+    /// <returns><see langword="true"/> if the key event was handled by capture mode; otherwise, <see langword="false"/>.</returns>
+    public bool TryCaptureKillSwitchKeyDown(VirtualKey key)
     {
         if (!IsPickingKillSwitchKey) return false;
 
-        int vk = (int)key;
+        int vk = NormalizeVirtualKey(key);
         if (vk <= 0 || vk >= 255) return false;
 
-        IsPickingKillSwitchKey = false;
-        KillSwitchCustomKey = vk;
+        if (!_captureHeldKeys.Contains(vk))
+        {
+            _captureHeldKeys.Add(vk);
+        }
+
+        if (_captureHeldKeys.Count >= 2)
+        {
+            string spec = PlayerSettingsContext.NormalizeKillSwitchTriggerSpec(
+                $"{_captureHeldKeys[0].ToString(CultureInfo.InvariantCulture)}+{_captureHeldKeys[1].ToString(CultureInfo.InvariantCulture)}");
+            foreach (int held in _captureHeldKeys)
+            {
+                _suppressKeyUpAfterCapture.Add(held);
+            }
+
+            CompleteKillSwitchCapture(spec);
+        }
+
         return true;
+    }
+
+    /// <summary>
+    /// Handles a key-up event during custom kill-switch 1-or-2-key capture mode.
+    /// </summary>
+    /// <param name="key">The released virtual key.</param>
+    /// <returns><see langword="true"/> if the key event was handled by capture mode; otherwise, <see langword="false"/>.</returns>
+    public bool TryCaptureKillSwitchKeyUp(VirtualKey key)
+    {
+        int vk = NormalizeVirtualKey(key);
+        if (_suppressKeyUpAfterCapture.Remove(vk))
+        {
+            return true;
+        }
+
+        if (!IsPickingKillSwitchKey) return false;
+
+        if (vk <= 0 || vk >= 255) return false;
+
+        if (_captureHeldKeys.Count == 1 && _captureHeldKeys[0] == vk)
+        {
+            if (IsModifierVirtualKey(vk))
+            {
+                _captureHeldKeys.Clear();
+                return true;
+            }
+
+            CompleteKillSwitchCapture(vk.ToString(CultureInfo.InvariantCulture));
+            return true;
+        }
+
+        _captureHeldKeys.Remove(vk);
+        return true;
+    }
+
+    private void TogglePickKillSwitchSlot(int slot)
+    {
+        _captureHeldKeys.Clear();
+        _suppressKeyUpAfterCapture.Clear();
+        PickingKillSwitchSlot = PickingKillSwitchSlot == slot ? 0 : slot;
+    }
+
+    private void CompleteKillSwitchCapture(string spec)
+    {
+        int slot = PickingKillSwitchSlot;
+        _captureHeldKeys.Clear();
+        PickingKillSwitchSlot = 0;
+
+        if (string.IsNullOrEmpty(spec)) return;
+
+        if (slot == 1)
+        {
+            KillSwitchCustomTrigger1 = spec;
+        }
+        else if (slot == 2)
+        {
+            KillSwitchCustomTrigger2 = spec;
+        }
+    }
+
+    private void CancelKillSwitchKeyCapture()
+    {
+        _captureHeldKeys.Clear();
+        _suppressKeyUpAfterCapture.Clear();
+        PickingKillSwitchSlot = 0;
     }
 
     [RelayCommand]
@@ -367,7 +494,7 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
 
     public void OnNavigatedFrom()
     {
-        IsPickingKillSwitchKey = false;
+        CancelKillSwitchKeyCapture();
         if (SystemInformation.IsXbox)
             _portableStorageDeviceWatcher?.Stop();
     }
@@ -489,7 +616,44 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
         _ = _windowService.SyncKillSwitchAsync(
             PlayerSettings.KillSwitchEnabled,
             PlayerSettings.KillSwitchAction,
-            PlayerSettings.GetActiveKillSwitchKeys());
+            PlayerSettings.GetActiveKillSwitchTriggers());
+    }
+
+    private static int NormalizeVirtualKey(VirtualKey key)
+    {
+        int vk = (int)key;
+        return vk switch
+        {
+            0xA0 or 0xA1 => 0x10,
+            0xA2 or 0xA3 => 0x11,
+            0xA4 or 0xA5 => 0x12,
+            _ => vk
+        };
+    }
+
+    private static bool IsModifierVirtualKey(int vk) => vk is 0x10 or 0x11 or 0x12;
+
+    private static string FormatTriggerSpec(string? spec)
+    {
+        string normalized = PlayerSettingsContext.NormalizeKillSwitchTriggerSpec(spec);
+        if (normalized.Length == 0) return "None";
+
+        string[] parts = normalized.Split('+', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 1 && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int singleVk))
+        {
+            return $"Double-tap {FormatVirtualKeyName(singleVk)}";
+        }
+
+        List<string> names = new(parts.Length);
+        foreach (string part in parts)
+        {
+            if (int.TryParse(part, NumberStyles.Integer, CultureInfo.InvariantCulture, out int vk))
+            {
+                names.Add(FormatVirtualKeyName(vk));
+            }
+        }
+
+        return names.Count > 0 ? string.Join(" + ", names) : "None";
     }
 
     private static string FormatVirtualKeyName(int vk)
@@ -536,7 +700,7 @@ public sealed partial class SettingsPageViewModel : ObservableRecipient
             0xBD => "-",
             0xBE => ".",
             0xBF => "/",
-            0xC0 => "` (~)",
+            0xC0 => "`",
             0xDB => "[",
             0xDC => "\\",
             0xDD => "]",

@@ -95,7 +95,12 @@ jobs:
         run: ./scripts/Update-AppxManifest.ps1 -Identity Sideload
 
       - name: Update project version
-        run: ./scripts/Update-ProjectVersion.ps1
+        run: |
+          $now = Get-Date
+          $minor = [int]$now.ToString("yyMM")
+          $build = [int]$now.ToString("dd")
+          $rev = [int]"${{ github.run_number }}"
+          ./scripts/Update-ProjectVersion.ps1 -Version "0.$minor.$build.$rev"
 
       - name: Create self-signed certificate
         id: certificate

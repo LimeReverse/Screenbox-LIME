@@ -476,7 +476,7 @@
 
                 <ctc:SettingsExpander
                     Margin="{StaticResource SettingsCardMargin}"
-                    Description="Double-tap your chosen key(s) anywhere in Windows to immediately stop or close LimeBox (0% idle CPU while open)"
+                    Description="Double-tap or press your chosen key(s) anywhere in Windows to stop or close LimeBox"
                     Header="Global kill switch"
                     HeaderIcon="{ui:FontIcon Glyph=&#xE7E8;}"
                     Visibility="{x:Bind helpers:DeviceInfoHelper.IsDesktop}">
@@ -499,16 +499,28 @@
                         <ctc:SettingsCard Header="Double-tap ` (Backtick / ~)">
                             <ToggleSwitch IsOn="{x:Bind ViewModel.KillSwitchUseBacktick, Mode=TwoWay}" />
                         </ctc:SettingsCard>
-                        <ctc:SettingsCard Description="{x:Bind ViewModel.KillSwitchCustomKeyLabel, Mode=OneWay}" Header="Custom key (Double-tap)">
+                        <ctc:SettingsCard Description="{x:Bind ViewModel.KillSwitchCustomTrigger1Label, Mode=OneWay}" Header="Custom shortcut 1">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <Button
-                                    x:Name="PickKillSwitchKeyButton"
-                                    Command="{x:Bind ViewModel.TogglePickKillSwitchKeyCommand}"
-                                    Content="{x:Bind ViewModel.PickKillSwitchKeyButtonLabel, Mode=OneWay}" />
+                                    x:Name="PickKillSwitchKey1Button"
+                                    Command="{x:Bind ViewModel.TogglePickKillSwitchSlot1Command}"
+                                    Content="{x:Bind ViewModel.PickKillSwitchKey1ButtonLabel, Mode=OneWay}" />
                                 <Button
-                                    Command="{x:Bind ViewModel.ClearKillSwitchCustomKeyCommand}"
+                                    Command="{x:Bind ViewModel.ClearKillSwitchCustomTrigger1Command}"
                                     Content="Clear"
-                                    IsEnabled="{x:Bind ViewModel.HasKillSwitchCustomKey, Mode=OneWay}" />
+                                    IsEnabled="{x:Bind ViewModel.HasKillSwitchCustomTrigger1, Mode=OneWay}" />
+                            </StackPanel>
+                        </ctc:SettingsCard>
+                        <ctc:SettingsCard Description="{x:Bind ViewModel.KillSwitchCustomTrigger2Label, Mode=OneWay}" Header="Custom shortcut 2">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button
+                                    x:Name="PickKillSwitchKey2Button"
+                                    Command="{x:Bind ViewModel.TogglePickKillSwitchSlot2Command}"
+                                    Content="{x:Bind ViewModel.PickKillSwitchKey2ButtonLabel, Mode=OneWay}" />
+                                <Button
+                                    Command="{x:Bind ViewModel.ClearKillSwitchCustomTrigger2Command}"
+                                    Content="Clear"
+                                    IsEnabled="{x:Bind ViewModel.HasKillSwitchCustomTrigger2, Mode=OneWay}" />
                             </StackPanel>
                         </ctc:SettingsCard>
                     </ctc:SettingsExpander.Items>

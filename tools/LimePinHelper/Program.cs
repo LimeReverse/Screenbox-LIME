@@ -11,18 +11,21 @@ namespace LimePinHelper
 {
     /// <summary>
     /// Full-trust Win32 helper launched by LimeBox via <c>FullTrustProcessLauncher</c>.
-    /// Handles BOTH:
+    /// Handles:
     /// 1) Verified in-place Pin-on-Top (<c>pin</c>/<c>unpin</c>) with <c>LocalState</c> command/ack
-    ///    and an event-driven WinEvent guardian while pinned; and
-    /// 2) Global Double-Tap Kill Switch (<c>killsync</c>) via passive Raw Input keyboard monitoring
-    ///    (<c>RIDEV_INPUTSINK</c>) on a hidden <c>HWND_MESSAGE</c> window.
-    /// Runs as a single per-PID resident process ONLY while pinned or kill-switch enabled, and exits
-    /// cleanly (0 MB RAM, 0% CPU) whenever both are off or LimeBox exits.
+    ///    and an event-driven WinEvent guardian while pinned;
+    /// 2) Global Kill Switch (<c>killsync</c>) supporting BOTH single-key double-tap AND multi-key combos
+    ///    via passive Raw Input keyboard monitoring (<c>RIDEV_INPUTSINK</c>); and
+    /// 3) True caption-button hiding (<c>captionsync</c>) by toggling <c>ApplicationFrameTitleBarWindow</c>
+    ///    with <c>SW_HIDE</c> / <c>SW_SHOWNA</c> driven by <c>FindFirstChangeNotificationW</c> on <c>LocalState</c>.
+    /// Runs as a single per-PID zero-idle resident process ONLY while at least one feature is active,
+    /// and always restores caption buttons and exits cleanly when all features are off or LimeBox exits.
     /// </summary>
     internal static class Program
     {
         private const string FrameWindowClass = "ApplicationFrameWindow";
         private const string CoreWindowClass = "Windows.UI.Core.CoreWindow";
+        private const string TitleBarWindowClass = "ApplicationFrameTitleBarWindow";
 
         private const uint GaRoot = 2;
         private const uint GwHwndPrev = 3;
@@ -40,7 +43,9 @@ namespace LimePinHelper
         private const uint SwpNoActivate = 0x0010;
         private const uint TopMostFlags = SwpNoMove | SwpNoSize | SwpNoActivate;
 
+        private const int SwHide = 0;
         private const int SwMinimize = 6;
+        private const int SwShowNoActivate = 8;
         private const uint WmClose = 0x0010;
         private const uint WmQuit = 0x0012;
         private const uint WmInput = 0x00FF;
@@ -58,6 +63,9 @@ namespace LimePinHelper
         private const uint WaitInfinite = 0xFFFFFFFF;
         private const uint PmRemove = 0x0001;
 
+        private const uint FileNotifyChangeFileName = 0x00000001;
+        private const uint FileNotifyChangeLastWrite = 0x00000010;
+
         private const ushort HidUsagePageGeneric = 0x01;
         private const ushort HidUsageGenericKeyboard = 0x06;
         private const uint RidevRemove = 0x00000001;
@@ -66,16 +74,28 @@ namespace LimePinHelper
         private const uint RimTypeKeyboard = 1;
         private const ushort RiKeyBreak = 0x0001;
 
+        private const int VkShift = 0x10;
+        private const int VkControl = 0x11;
+        private const int VkMenu = 0x12;
+        private const int VkLShift = 0xA0;
+        private const int VkRShift = 0xA1;
+        private const int VkLControl = 0xA2;
+        private const int VkRControl = 0xA3;
+        private const int VkLMenu = 0xA4;
+        private const int VkRMenu = 0xA5;
+
         private static readonly IntPtr HwndTopMost = new IntPtr(-1);
         private static readonly IntPtr HwndNoTopMost = new IntPtr(-2);
         private static readonly IntPtr HwndMessage = new IntPtr(-3);
+        private static readonly IntPtr InvalidHandleValue = new IntPtr(-1);
 
         private enum LaunchMode
         {
             None = 0,
             Pin = 1,
             Unpin = 2,
-            KillSync = 3
+            KillSync = 3,
+            CaptionSync = 4
         }
 
         private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
@@ -100,6 +120,15 @@ namespace LimePinHelper
         {
             public int X;
             public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RectStruct
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -173,12 +202,20 @@ namespace LimePinHelper
             public bool Enabled;
             public bool CloseApp;
             public int WindowMs = 400;
-            public readonly HashSet<int> Keys = new HashSet<int>();
+            public readonly HashSet<int> SingleKeys = new HashSet<int>();
+            public readonly List<int[]> Combos = new List<int[]>();
 
             public bool IsActive
             {
-                get { return Enabled && Keys.Count > 0; }
+                get { return Enabled && (SingleKeys.Count > 0 || Combos.Count > 0); }
             }
+        }
+
+        private sealed class CaptionConfig
+        {
+            public int Sequence;
+            public bool FeatureEnabled;
+            public bool Visible = true;
         }
 
         private sealed class ResidentState
@@ -195,6 +232,12 @@ namespace LimePinHelper
             public int LastHandledKillSeq;
             public int TriggerSeq;
 
+            public bool CaptionFeatureEnabled;
+            public bool CaptionVisible = true;
+            public bool CaptionCurrentlyHidden;
+            public int LastHandledCaptionSeq;
+            public readonly List<IntPtr> TitleBarWindows = new List<IntPtr>();
+
             public IntPtr ForegroundHook;
             public IntPtr MoveRestoreHook;
             public WinEventDelegate WinEventCallback;
@@ -210,6 +253,11 @@ namespace LimePinHelper
             public readonly bool[] KeyDown = new bool[256];
             public int LastTapVk;
             public long LastTapTicks;
+
+            public bool ShouldStayResident
+            {
+                get { return IsPinned || KillConfig.IsActive || CaptionFeatureEnabled; }
+            }
         }
 
         [DllImport("user32.dll")]
@@ -240,6 +288,10 @@ namespace LimePinHelper
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool IsIconic(IntPtr hwnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RectStruct lpRect);
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -384,6 +436,20 @@ namespace LimePinHelper
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
 
+        [DllImport("kernel32.dll", EntryPoint = "FindFirstChangeNotificationW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr FindFirstChangeNotification(
+            string lpPathName,
+            [MarshalAs(UnmanagedType.Bool)] bool bWatchSubtree,
+            uint dwNotifyFilter);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool FindNextChangeNotification(IntPtr hChangeHandle);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool FindCloseChangeNotification(IntPtr hChangeHandle);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetCurrentPackageFamilyName(
             ref uint packageFamilyNameLength,
@@ -450,8 +516,8 @@ namespace LimePinHelper
                     if (!acquired)
                     {
                         // A per-PID resident helper is already running: signal it to reload
-                        // pin / kill-switch files immediately. Wait briefly to handle the rare
-                        // race where the existing resident was just exiting right as we signaled.
+                        // pin / kill-switch / caption files immediately. Wait briefly to handle
+                        // the rare race where the old resident exited right as we signaled.
                         SignalNamedEvent(refreshEventName);
                         acquired = AcquireMutexSafe(instanceMutex, 150);
                         if (!acquired)
@@ -504,34 +570,41 @@ namespace LimePinHelper
             state.OverrideHwnd = overrideHwnd;
             state.TargetWindow = initialWindow;
 
-            // Load current kill-switch config (if present for this PID).
-            KillConfig initialKillCfg = targetPid != 0
-                ? TryReadKillConfig(localStateDir, targetPid)
-                : null;
-            if (initialKillCfg != null)
+            if (targetPid != 0)
             {
-                state.KillConfig = initialKillCfg;
-                state.LastHandledKillSeq = initialKillCfg.Sequence;
-            }
-
-            if (mode == LaunchMode.KillSync)
-            {
-                // If not already resident and Kill Switch is OFF (or no keys), exit immediately!
-                if (!state.KillConfig.IsActive)
+                KillConfig initialKillCfg = TryReadKillConfig(localStateDir, targetPid);
+                if (initialKillCfg != null)
                 {
-                    return 0;
+                    state.KillConfig = initialKillCfg;
+                    state.LastHandledKillSeq = initialKillCfg.Sequence;
                 }
 
-                // If target process is already gone, exit immediately.
+                CaptionConfig initialCaptionCfg = TryReadCaptionConfig(localStateDir, targetPid);
+                if (initialCaptionCfg != null)
+                {
+                    state.CaptionFeatureEnabled = initialCaptionCfg.FeatureEnabled;
+                    state.CaptionVisible = initialCaptionCfg.Visible;
+                    state.LastHandledCaptionSeq = initialCaptionCfg.Sequence;
+                }
+            }
+
+            if (mode == LaunchMode.KillSync || mode == LaunchMode.CaptionSync)
+            {
                 if (targetPid != 0 && !IsProcessAlive(targetPid))
                 {
                     return 0;
                 }
 
-                // Preserve existing pinned state if window is already topmost.
                 if (state.TargetWindow == IntPtr.Zero && targetPid != 0)
                 {
                     state.TargetWindow = FindTargetWindow(targetPid);
+                }
+
+                ApplyCaptionVisibility(state);
+
+                if (!state.ShouldStayResident)
+                {
+                    return 0;
                 }
             }
             else
@@ -550,7 +623,7 @@ namespace LimePinHelper
                         TryWritePinAck(localStateDir, targetPid, sequence, false, IntPtr.Zero);
                     }
 
-                    if (!state.KillConfig.IsActive)
+                    if (!state.ShouldStayResident)
                     {
                         return 2;
                     }
@@ -566,14 +639,16 @@ namespace LimePinHelper
                         TryWritePinAck(localStateDir, targetPid, sequence, actualTopMost, state.TargetWindow);
                     }
 
-                    if (!state.IsPinned && !state.KillConfig.IsActive)
+                    ApplyCaptionVisibility(state);
+
+                    if (!state.ShouldStayResident)
                     {
                         return verified ? 0 : 3;
                     }
                 }
             }
 
-            if (!state.IsPinned && !state.KillConfig.IsActive)
+            if (!state.ShouldStayResident)
             {
                 return 0;
             }
@@ -585,6 +660,7 @@ namespace LimePinHelper
         private static void RunResidentLoop(ResidentState state, string refreshEventName)
         {
             IntPtr processHandle = IntPtr.Zero;
+            IntPtr dirChangeHandle = InvalidHandleValue;
             EventWaitHandle refreshEvent = null;
 
             state.WinEventCallback = delegate(
@@ -606,7 +682,7 @@ namespace LimePinHelper
                 {
                     state.IsPinned = false;
                     UpdatePinHooks(state);
-                    if (!state.KillConfig.IsActive)
+                    if (!state.ShouldStayResident)
                     {
                         PostQuitMessage(0);
                     }
@@ -663,22 +739,47 @@ namespace LimePinHelper
                     }
                 }
 
+                if (!string.IsNullOrEmpty(state.LocalStateDir) && Directory.Exists(state.LocalStateDir))
+                {
+                    dirChangeHandle = FindFirstChangeNotification(
+                        state.LocalStateDir,
+                        false,
+                        FileNotifyChangeFileName | FileNotifyChangeLastWrite);
+                }
+
                 UpdatePinHooks(state);
                 UpdateRawInputRegistration(state);
+                ApplyCaptionVisibility(state);
 
-                if (!state.IsPinned && !state.KillConfig.IsActive)
+                if (!state.ShouldStayResident)
                 {
                     return;
                 }
 
                 IntPtr refreshHandle = refreshEvent.SafeWaitHandle.DangerousGetHandle();
-                IntPtr[] waitHandles = processHandle != IntPtr.Zero
-                    ? new IntPtr[] { refreshHandle, processHandle }
-                    : new IntPtr[] { refreshHandle };
+                List<IntPtr> handlesList = new List<IntPtr>(3);
+                int refreshIndex = 0;
+                handlesList.Add(refreshHandle);
+
+                int processIndex = -1;
+                if (processHandle != IntPtr.Zero)
+                {
+                    processIndex = handlesList.Count;
+                    handlesList.Add(processHandle);
+                }
+
+                int dirChangeIndex = -1;
+                if (dirChangeHandle != IntPtr.Zero && dirChangeHandle != InvalidHandleValue)
+                {
+                    dirChangeIndex = handlesList.Count;
+                    handlesList.Add(dirChangeHandle);
+                }
+
+                IntPtr[] waitHandles = handlesList.ToArray();
 
                 while (true)
                 {
-                    if (!state.IsPinned && !state.KillConfig.IsActive)
+                    if (!state.ShouldStayResident)
                     {
                         break;
                     }
@@ -687,15 +788,14 @@ namespace LimePinHelper
                     {
                         state.IsPinned = false;
                         UpdatePinHooks(state);
-                        if (!state.KillConfig.IsActive)
+                        if (!state.ShouldStayResident)
                         {
                             break;
                         }
                     }
 
-                    // 0% idle CPU when only Kill Switch is active (infinite wait woken purely
-                    // by WM_INPUT, Refresh event, or LimeBox exit). Keep 500 ms Z-order safety
-                    // net while pinned (or if running without a target PID).
+                    // 0% idle CPU when only Kill Switch and/or Caption Auto-Hide are active.
+                    // Keep 500 ms Z-order safety net while pinned (or without a target PID).
                     uint waitTimeout = (state.IsPinned || processHandle == IntPtr.Zero)
                         ? 500u
                         : WaitInfinite;
@@ -712,18 +812,37 @@ namespace LimePinHelper
                         break;
                     }
 
-                    if (processHandle != IntPtr.Zero && waitResult == WaitObject0 + 1)
+                    if (processIndex >= 0 && waitResult == WaitObject0 + (uint)processIndex)
                     {
-                        // LimeBox process exited -> tear down and exit cleanly.
+                        // LimeBox process exited -> tear down, restore caption bar, exit cleanly.
                         break;
                     }
 
-                    if (waitResult == WaitObject0)
+                    if (waitResult == WaitObject0 + (uint)refreshIndex)
                     {
-                        // Reset BEFORE reading files so concurrent updates are never missed.
                         refreshEvent.Reset();
                         ProcessRefresh(state);
-                        if (!state.IsPinned && !state.KillConfig.IsActive)
+                        if (!state.ShouldStayResident)
+                        {
+                            break;
+                        }
+
+                        continue;
+                    }
+
+                    if (dirChangeIndex >= 0 && waitResult == WaitObject0 + (uint)dirChangeIndex)
+                    {
+                        // Re-arm directory change notification BEFORE reading files so rapid
+                        // consecutive writes (e.g. hover out -> hover in) are never missed.
+                        if (!FindNextChangeNotification(dirChangeHandle))
+                        {
+                            FindCloseChangeNotification(dirChangeHandle);
+                            dirChangeHandle = InvalidHandleValue;
+                            break;
+                        }
+
+                        ProcessRefresh(state);
+                        if (!state.ShouldStayResident)
                         {
                             break;
                         }
@@ -747,7 +866,7 @@ namespace LimePinHelper
                             DispatchMessage(ref msg);
                         }
 
-                        if (quit || (!state.IsPinned && !state.KillConfig.IsActive))
+                        if (quit || !state.ShouldStayResident)
                         {
                             break;
                         }
@@ -760,7 +879,7 @@ namespace LimePinHelper
                             {
                                 state.IsPinned = false;
                                 UpdatePinHooks(state);
-                                if (!state.KillConfig.IsActive)
+                                if (!state.ShouldStayResident)
                                 {
                                     break;
                                 }
@@ -790,6 +909,9 @@ namespace LimePinHelper
             }
             finally
             {
+                // CRITICAL: Always restore hidden caption buttons before exiting!
+                RestoreTitleBarWindows(state);
+
                 state.IsPinned = false;
                 UpdatePinHooks(state);
 
@@ -801,6 +923,11 @@ namespace LimePinHelper
                     Marshal.FreeHGlobal(state.RawInputBuffer);
                     state.RawInputBuffer = IntPtr.Zero;
                     state.RawInputBufferSize = 0;
+                }
+
+                if (dirChangeHandle != IntPtr.Zero && dirChangeHandle != InvalidHandleValue)
+                {
+                    FindCloseChangeNotification(dirChangeHandle);
                 }
 
                 if (processHandle != IntPtr.Zero)
@@ -821,6 +948,8 @@ namespace LimePinHelper
         private static void ProcessRefresh(ResidentState state)
         {
             // 1. Check for a new pin/unpin command for our PID.
+            // ALWAYS re-resolve FindTargetWindow fresh (never trust stale HWND after minimize/restore)
+            // and ALWAYS write lime_pin_ack_<pid>.txt for every new sequence.
             PinCommand pinCmd = TryReadPinCommand(state.LocalStateDir);
             if (pinCmd != null
                 && pinCmd.RequestedPin.HasValue
@@ -830,7 +959,7 @@ namespace LimePinHelper
                 state.LastHandledPinSeq = pinCmd.Sequence;
                 bool shouldPin = pinCmd.RequestedPin.Value;
 
-                IntPtr targetWindow = ResolveFrameWindow(state, maxWaitMs: 400);
+                IntPtr targetWindow = ResolveFrameWindowFresh(state, maxWaitMs: 400);
                 if (targetWindow != IntPtr.Zero)
                 {
                     state.TargetWindow = targetWindow;
@@ -861,7 +990,121 @@ namespace LimePinHelper
                     Array.Clear(state.KeyDown, 0, state.KeyDown.Length);
                     UpdateRawInputRegistration(state);
                 }
+
+                // 3. Check for updated caption-button visibility state for our PID.
+                CaptionConfig captionCfg = TryReadCaptionConfig(state.LocalStateDir, state.TargetPid);
+                if (captionCfg != null && captionCfg.Sequence != state.LastHandledCaptionSeq)
+                {
+                    state.LastHandledCaptionSeq = captionCfg.Sequence;
+                    state.CaptionFeatureEnabled = captionCfg.FeatureEnabled;
+                    state.CaptionVisible = captionCfg.Visible;
+                    ApplyCaptionVisibility(state);
+                }
             }
+        }
+
+        private static void ApplyCaptionVisibility(ResidentState state)
+        {
+            bool shouldHide = state.CaptionFeatureEnabled && !state.CaptionVisible;
+            if (!shouldHide)
+            {
+                RestoreTitleBarWindows(state);
+                return;
+            }
+
+            IntPtr frameHwnd = ResolveFrameWindowFresh(state, maxWaitMs: 0);
+            if (frameHwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            state.TargetWindow = frameHwnd;
+            DiscoverTitleBarWindows(frameHwnd, state.TitleBarWindows);
+
+            for (int i = 0; i < state.TitleBarWindows.Count; i++)
+            {
+                IntPtr tb = state.TitleBarWindows[i];
+                if (tb != IntPtr.Zero && IsWindow(tb))
+                {
+                    ShowWindow(tb, SwHide);
+                    state.CaptionCurrentlyHidden = true;
+                }
+            }
+        }
+
+        private static void RestoreTitleBarWindows(ResidentState state)
+        {
+            if (state.TargetWindow != IntPtr.Zero && IsWindow(state.TargetWindow))
+            {
+                DiscoverTitleBarWindows(state.TargetWindow, state.TitleBarWindows);
+            }
+            else if (state.TargetPid != 0 && state.TitleBarWindows.Count == 0)
+            {
+                IntPtr frameHwnd = FindTargetWindow(state.TargetPid);
+                if (frameHwnd != IntPtr.Zero)
+                {
+                    DiscoverTitleBarWindows(frameHwnd, state.TitleBarWindows);
+                }
+            }
+
+            for (int i = state.TitleBarWindows.Count - 1; i >= 0; i--)
+            {
+                IntPtr tb = state.TitleBarWindows[i];
+                if (tb == IntPtr.Zero || !IsWindow(tb))
+                {
+                    state.TitleBarWindows.RemoveAt(i);
+                    continue;
+                }
+
+                if (state.CaptionCurrentlyHidden || !IsWindowVisible(tb))
+                {
+                    ShowWindow(tb, SwShowNoActivate);
+                }
+            }
+
+            state.CaptionCurrentlyHidden = false;
+        }
+
+        private static void DiscoverTitleBarWindows(IntPtr frameHwnd, List<IntPtr> cache)
+        {
+            if (frameHwnd == IntPtr.Zero || !IsWindow(frameHwnd))
+            {
+                return;
+            }
+
+            for (int i = cache.Count - 1; i >= 0; i--)
+            {
+                if (cache[i] == IntPtr.Zero || !IsWindow(cache[i]))
+                {
+                    cache.RemoveAt(i);
+                }
+            }
+
+            EnumChildWindows(
+                frameHwnd,
+                delegate(IntPtr childHwnd, IntPtr lParam)
+                {
+                    if (!string.Equals(GetWindowClassName(childHwnd), TitleBarWindowClass, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+
+                    RectStruct rect;
+                    if (!GetWindowRect(childHwnd, out rect))
+                    {
+                        return true;
+                    }
+
+                    int w = rect.Right - rect.Left;
+                    int h = rect.Bottom - rect.Top;
+                    if (w > 0 && h > 0 && !cache.Contains(childHwnd))
+                    {
+                        cache.Add(childHwnd);
+                    }
+
+                    return true;
+                },
+                IntPtr.Zero);
         }
 
         private static void UpdatePinHooks(ResidentState state)
@@ -1003,6 +1246,26 @@ namespace LimePinHelper
             }
         }
 
+        private static int NormalizeVirtualKey(int vk)
+        {
+            if (vk == VkLShift || vk == VkRShift)
+            {
+                return VkShift;
+            }
+
+            if (vk == VkLControl || vk == VkRControl)
+            {
+                return VkControl;
+            }
+
+            if (vk == VkLMenu || vk == VkRMenu)
+            {
+                return VkMenu;
+            }
+
+            return vk;
+        }
+
         private static void HandleRawInputMessage(ResidentState state, IntPtr lParam)
         {
             uint headerSize = (uint)Marshal.SizeOf(typeof(RawInputHeader));
@@ -1041,7 +1304,7 @@ namespace LimePinHelper
             IntPtr kbPtr = new IntPtr(state.RawInputBuffer.ToInt64() + headerSize);
             RawKeyboard kb = (RawKeyboard)Marshal.PtrToStructure(kbPtr, typeof(RawKeyboard));
 
-            int vk = kb.VKey;
+            int vk = NormalizeVirtualKey(kb.VKey);
             if (vk <= 0 || vk >= 0xFF)
             {
                 // Ignore invalid keys and 0xFF keyboard overrun packets.
@@ -1063,7 +1326,44 @@ namespace LimePinHelper
 
             state.KeyDown[vk] = true;
 
-            if (state.KillConfig.Keys.Contains(vk))
+            // 1. Check multi-key combos first (triggers immediately once all keys in combo are down).
+            List<int[]> combos = state.KillConfig.Combos;
+            for (int c = 0; c < combos.Count; c++)
+            {
+                int[] combo = combos[c];
+                if (combo.Length < 2)
+                {
+                    continue;
+                }
+
+                bool containsCurrent = false;
+                bool allDown = true;
+                for (int k = 0; k < combo.Length; k++)
+                {
+                    int requiredVk = combo[k];
+                    if (requiredVk == vk)
+                    {
+                        containsCurrent = true;
+                    }
+
+                    if (!state.KeyDown[requiredVk])
+                    {
+                        allDown = false;
+                        break;
+                    }
+                }
+
+                if (containsCurrent && allDown)
+                {
+                    state.LastTapVk = 0;
+                    state.LastTapTicks = 0;
+                    ExecuteKillSwitch(state);
+                    return;
+                }
+            }
+
+            // 2. Check single-key double-tap triggers within window_ms.
+            if (state.KillConfig.SingleKeys.Contains(vk))
             {
                 long now = Stopwatch.GetTimestamp();
                 double elapsedMs = state.LastTapTicks > 0
@@ -1096,23 +1396,23 @@ namespace LimePinHelper
             bool closeApp = state.KillConfig.CloseApp;
             string actionName = closeApp ? "close" : "hide";
 
-            if (state.TargetPid != 0)
+            IntPtr frameHwnd = ResolveFrameWindowFresh(state, maxWaitMs: 0);
+            if (frameHwnd != IntPtr.Zero)
             {
-                TryWriteKillTrigger(state.LocalStateDir, state.TargetPid, state.TriggerSeq, actionName);
-                SignalNamedEvent("Local\\LimeBox_KillTrigger_" + state.TargetPid.ToString(CultureInfo.InvariantCulture));
+                state.TargetWindow = frameHwnd;
             }
-
-            IntPtr frameHwnd = ResolveFrameWindow(state, maxWaitMs: 0);
-            if (frameHwnd == IntPtr.Zero)
-            {
-                return;
-            }
-
-            state.TargetWindow = frameHwnd;
 
             if (closeApp)
             {
-                PostMessage(frameHwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+                if (state.TargetPid != 0)
+                {
+                    TryWriteKillTrigger(state.LocalStateDir, state.TargetPid, state.TriggerSeq, actionName);
+                }
+
+                if (frameHwnd != IntPtr.Zero)
+                {
+                    PostMessage(frameHwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+                }
             }
             else
             {
@@ -1120,32 +1420,51 @@ namespace LimePinHelper
                 {
                     state.IsPinned = false;
                     UpdatePinHooks(state);
-                    ApplyAndVerifyTopMost(frameHwnd, false, maxAttempts: 4, retryDelayMs: 20);
+                    if (frameHwnd != IntPtr.Zero)
+                    {
+                        ApplyAndVerifyTopMost(frameHwnd, false, maxAttempts: 4, retryDelayMs: 20);
+                    }
                 }
-                else if (IsWindowTopMost(frameHwnd))
+                else if (frameHwnd != IntPtr.Zero && IsWindowTopMost(frameHwnd))
                 {
                     SetWindowPos(frameHwnd, HwndNoTopMost, 0, 0, 0, 0, TopMostFlags);
                 }
 
-                ShowWindow(frameHwnd, SwMinimize);
+                // Restore caption bar if hidden so LimeBox restores cleanly later.
+                RestoreTitleBarWindows(state);
+
+                // Write atomic trigger file so WindowService's FileSystemWatcher wakes immediately
+                // across AppContainer <-> FullTrust boundaries.
+                if (state.TargetPid != 0)
+                {
+                    TryWriteKillTrigger(state.LocalStateDir, state.TargetPid, state.TriggerSeq, actionName);
+                }
+
+                if (frameHwnd != IntPtr.Zero)
+                {
+                    ShowWindow(frameHwnd, SwMinimize);
+                }
             }
         }
 
-        private static IntPtr ResolveFrameWindow(ResidentState state, int maxWaitMs)
+        private static IntPtr ResolveFrameWindowFresh(ResidentState state, int maxWaitMs)
         {
             if (state.OverrideHwnd != IntPtr.Zero && IsWindow(state.OverrideHwnd))
             {
                 return state.OverrideHwnd;
             }
 
-            if (state.TargetWindow != IntPtr.Zero && IsWindow(state.TargetWindow))
-            {
-                return state.TargetWindow;
-            }
-
-            return maxWaitMs > 0
+            IntPtr found = maxWaitMs > 0
                 ? FindTargetWindowWithRetry(state.TargetPid, maxWaitMs)
                 : FindTargetWindow(state.TargetPid);
+            if (found != IntPtr.Zero)
+            {
+                return found;
+            }
+
+            return state.TargetWindow != IntPtr.Zero && IsWindow(state.TargetWindow)
+                ? state.TargetWindow
+                : IntPtr.Zero;
         }
 
         private static void ParseArguments(
@@ -1201,6 +1520,14 @@ namespace LimePinHelper
                         mode = LaunchMode.KillSync;
                         continue;
                     }
+
+                    if (string.Equals(trimmed, "captionsync", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(trimmed, "/captionsync", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(trimmed, "--captionsync", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mode = LaunchMode.CaptionSync;
+                        continue;
+                    }
                 }
 
                 const string statePrefix = "--state-dir=";
@@ -1253,13 +1580,13 @@ namespace LimePinHelper
 
             if (mode == LaunchMode.KillSync)
             {
-                uint fromLatest = TryReadLatestKillPid(localStateDir);
+                uint fromLatest = TryReadPidFile(localStateDir, "lime_kill_latest.txt");
                 if (fromLatest != 0)
                 {
                     return fromLatest;
                 }
 
-                uint fromScan = FindNewestKillConfigPid(localStateDir);
+                uint fromScan = FindNewestPidByPattern(localStateDir, "lime_kill_cfg_", "lime_kill_cfg_*.txt");
                 if (fromScan != 0)
                 {
                     return fromScan;
@@ -1270,7 +1597,29 @@ namespace LimePinHelper
                     return pinCmd.Pid;
                 }
 
-                return 0;
+                return TryReadPidFile(localStateDir, "lime_caption_latest.txt");
+            }
+
+            if (mode == LaunchMode.CaptionSync)
+            {
+                uint fromLatest = TryReadPidFile(localStateDir, "lime_caption_latest.txt");
+                if (fromLatest != 0)
+                {
+                    return fromLatest;
+                }
+
+                uint fromScan = FindNewestPidByPattern(localStateDir, "lime_caption_", "lime_caption_*.txt");
+                if (fromScan != 0)
+                {
+                    return fromScan;
+                }
+
+                if (pinCmd != null && pinCmd.Pid != 0)
+                {
+                    return pinCmd.Pid;
+                }
+
+                return TryReadPidFile(localStateDir, "lime_kill_latest.txt");
             }
 
             if (pinCmd != null && pinCmd.Pid != 0)
@@ -1278,7 +1627,8 @@ namespace LimePinHelper
                 return pinCmd.Pid;
             }
 
-            return TryReadLatestKillPid(localStateDir);
+            uint killPid = TryReadPidFile(localStateDir, "lime_kill_latest.txt");
+            return killPid != 0 ? killPid : TryReadPidFile(localStateDir, "lime_caption_latest.txt");
         }
 
         private static string ResolveLocalStateDirectory()
@@ -1347,15 +1697,14 @@ namespace LimePinHelper
             return result;
         }
 
-        private static uint TryReadLatestKillPid(string localStateDir)
+        private static uint TryReadPidFile(string localStateDir, string fileName)
         {
             if (string.IsNullOrEmpty(localStateDir))
             {
                 return 0;
             }
 
-            string latestPath = Path.Combine(localStateDir, "lime_kill_latest.txt");
-            string text = TryReadFileText(latestPath);
+            string text = TryReadFileText(Path.Combine(localStateDir, fileName));
             if (string.IsNullOrEmpty(text))
             {
                 return 0;
@@ -1367,7 +1716,7 @@ namespace LimePinHelper
                 : 0;
         }
 
-        private static uint FindNewestKillConfigPid(string localStateDir)
+        private static uint FindNewestPidByPattern(string localStateDir, string prefix, string searchPattern)
         {
             if (string.IsNullOrEmpty(localStateDir) || !Directory.Exists(localStateDir))
             {
@@ -1376,7 +1725,7 @@ namespace LimePinHelper
 
             try
             {
-                string[] files = Directory.GetFiles(localStateDir, "lime_kill_cfg_*.txt");
+                string[] files = Directory.GetFiles(localStateDir, searchPattern);
                 if (files == null || files.Length == 0)
                 {
                     return 0;
@@ -1391,7 +1740,6 @@ namespace LimePinHelper
                 {
                     string file = files[i];
                     string name = Path.GetFileNameWithoutExtension(file);
-                    const string prefix = "lime_kill_cfg_";
                     if (string.IsNullOrEmpty(name) || !name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
@@ -1495,20 +1843,117 @@ namespace LimePinHelper
                 }
                 else if (string.Equals(key, "keys", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (!string.IsNullOrEmpty(val))
+                    ParseKillTriggerSpecs(val, cfg);
+                }
+            }
+
+            return cfg;
+        }
+
+        private static void ParseKillTriggerSpecs(string csv, KillConfig cfg)
+        {
+            if (string.IsNullOrEmpty(csv))
+            {
+                return;
+            }
+
+            string[] tokens = csv.Split(',');
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                string spec = tokens[i].Trim();
+                if (string.IsNullOrEmpty(spec))
+                {
+                    continue;
+                }
+
+                if (spec.IndexOf('+') >= 0)
+                {
+                    string[] parts = spec.Split('+');
+                    List<int> comboKeys = new List<int>(parts.Length);
+                    for (int p = 0; p < parts.Length; p++)
                     {
-                        string[] tokens = val.Split(',');
-                        for (int k = 0; k < tokens.Length; k++)
+                        int vk;
+                        if (int.TryParse(parts[p].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out vk))
                         {
-                            int vk;
-                            if (int.TryParse(tokens[k].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out vk)
-                                && vk > 0
-                                && vk < 0xFF)
+                            vk = NormalizeVirtualKey(vk);
+                            if (vk > 0 && vk < 0xFF && !comboKeys.Contains(vk))
                             {
-                                cfg.Keys.Add(vk);
+                                comboKeys.Add(vk);
                             }
                         }
                     }
+
+                    if (comboKeys.Count >= 2)
+                    {
+                        cfg.Combos.Add(comboKeys.ToArray());
+                    }
+                    else if (comboKeys.Count == 1)
+                    {
+                        cfg.SingleKeys.Add(comboKeys[0]);
+                    }
+                }
+                else
+                {
+                    int vk;
+                    if (int.TryParse(spec, NumberStyles.Integer, CultureInfo.InvariantCulture, out vk))
+                    {
+                        vk = NormalizeVirtualKey(vk);
+                        if (vk > 0 && vk < 0xFF)
+                        {
+                            cfg.SingleKeys.Add(vk);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static CaptionConfig TryReadCaptionConfig(string localStateDir, uint pid)
+        {
+            if (string.IsNullOrEmpty(localStateDir) || pid == 0)
+            {
+                return null;
+            }
+
+            string captionPath = Path.Combine(
+                localStateDir,
+                "lime_caption_" + pid.ToString(CultureInfo.InvariantCulture) + ".txt");
+            string text = TryReadFileText(captionPath);
+            if (string.IsNullOrEmpty(text))
+            {
+                return null;
+            }
+
+            CaptionConfig cfg = new CaptionConfig();
+            string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                int eq = line.IndexOf('=');
+                if (eq <= 0)
+                {
+                    continue;
+                }
+
+                string key = line.Substring(0, eq).Trim();
+                string val = line.Substring(eq + 1).Trim();
+
+                if (string.Equals(key, "seq", StringComparison.OrdinalIgnoreCase))
+                {
+                    int parsedSeq;
+                    if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedSeq))
+                    {
+                        cfg.Sequence = parsedSeq;
+                    }
+                }
+                else if (string.Equals(key, "feature_enabled", StringComparison.OrdinalIgnoreCase))
+                {
+                    cfg.FeatureEnabled = string.Equals(val, "1", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
+                }
+                else if (string.Equals(key, "visible", StringComparison.OrdinalIgnoreCase))
+                {
+                    cfg.Visible = string.Equals(val, "1", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
                 }
             }
 
@@ -1566,7 +2011,7 @@ namespace LimePinHelper
                         return null;
                     }
 
-                    using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     using (StreamReader reader = new StreamReader(fs, Encoding.UTF8))
                     {
                         return reader.ReadToEnd();

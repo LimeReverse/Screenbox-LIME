@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Screenbox.Core.Enums;
 using Screenbox.Core.Helpers;
 using Screenbox.Core.Services;
@@ -22,7 +23,9 @@ public sealed partial class PlayerSettingsContext : SettingsContextBase<PlayerSe
     private const string KillSwitchActionKey = "Player/KillSwitch/Action";
     private const string KillSwitchUseEscapeKey = "Player/KillSwitch/UseEscape";
     private const string KillSwitchUseBacktickKey = "Player/KillSwitch/UseBacktick";
-    private const string KillSwitchCustomKeyKey = "Player/KillSwitch/CustomKey";
+    private const string KillSwitchLegacyCustomKeyKey = "Player/KillSwitch/CustomKey";
+    private const string KillSwitchCustomTrigger1Key = "Player/KillSwitch/CustomTrigger1";
+    private const string KillSwitchCustomTrigger2Key = "Player/KillSwitch/CustomTrigger2";
     private const string ShowChaptersKey = "Player/ShowChapters";
     private const string ScrollToZoomKey = "Player/ScrollToZoom";
     private const string ShowShuffleButtonKey = "Player/ShowShuffleButton";
@@ -113,36 +116,144 @@ public sealed partial class PlayerSettingsContext : SettingsContextBase<PlayerSe
         set => Set(KillSwitchUseBacktickKey, value);
     }
 
-    public int KillSwitchCustomKey
+    public string KillSwitchCustomTrigger1
     {
-        get => Get(KillSwitchCustomKeyKey, 0);
-        set => Set(KillSwitchCustomKeyKey, value);
+        get
+        {
+            string value = Get(KillSwitchCustomTrigger1Key, string.Empty);
+            if (string.IsNullOrEmpty(value))
+            {
+                int legacyKey = Storage.GetValue(KillSwitchLegacyCustomKeyKey, 0);
+                if (legacyKey > 0 && legacyKey < 255)
+                {
+                    string migrated = legacyKey.ToString(CultureInfo.InvariantCulture);
+                    Set(KillSwitchCustomTrigger1Key, migrated);
+                    Storage.SetValue(KillSwitchLegacyCustomKeyKey, 0);
+                    return migrated;
+                }
+            }
+
+            return value;
+        }
+        set => Set(KillSwitchCustomTrigger1Key, value ?? string.Empty);
+    }
+
+    public string KillSwitchCustomTrigger2
+    {
+        get => Get(KillSwitchCustomTrigger2Key, string.Empty);
+        set => Set(KillSwitchCustomTrigger2Key, value ?? string.Empty);
     }
 
     /// <summary>
-    /// Returns the distinct active Windows virtual-key codes configured for the global double-tap kill switch.
+    /// Returns the distinct active trigger specifications (single virtual-key codes or <c>'+'</c>-joined combos)
+    /// configured for the global kill switch.
     /// </summary>
-    public IReadOnlyList<int> GetActiveKillSwitchKeys()
+    public IReadOnlyList<string> GetActiveKillSwitchTriggers()
     {
-        List<int> keys = new(3);
+        List<string> triggers = new(4);
+        HashSet<string> seen = new(StringComparer.Ordinal);
+
+        void AddIfValid(string? spec)
+        {
+            string normalized = NormalizeKillSwitchTriggerSpec(spec);
+            if (normalized.Length > 0 && seen.Add(normalized))
+            {
+                triggers.Add(normalized);
+            }
+        }
+
         if (KillSwitchUseEscape)
         {
-            keys.Add(0x1B);
+            AddIfValid("27");
         }
 
         if (KillSwitchUseBacktick)
         {
-            keys.Add(0xC0);
+            AddIfValid("192");
         }
 
-        int customKey = KillSwitchCustomKey;
-        if (customKey > 0 && customKey < 255 && !keys.Contains(customKey))
-        {
-            keys.Add(customKey);
-        }
+        AddIfValid(KillSwitchCustomTrigger1);
+        AddIfValid(KillSwitchCustomTrigger2);
 
-        return keys;
+        return triggers;
     }
+
+    internal static string NormalizeKillSwitchTriggerSpec(string? spec)
+    {
+        if (string.IsNullOrWhiteSpace(spec))
+        {
+            return string.Empty;
+        }
+
+        string[] parts = spec.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        List<int> modifiers = new(3);
+        List<int> others = new(parts.Length);
+        HashSet<int> seen = new();
+
+        foreach (string part in parts)
+        {
+            if (!int.TryParse(part, NumberStyles.Integer, CultureInfo.InvariantCulture, out int vk))
+            {
+                return string.Empty;
+            }
+
+            vk = NormalizeModifierVk(vk);
+            if (vk <= 0 || vk >= 255 || !seen.Add(vk))
+            {
+                continue;
+            }
+
+            if (vk is 0x10 or 0x11 or 0x12)
+            {
+                modifiers.Add(vk);
+            }
+            else
+            {
+                others.Add(vk);
+            }
+        }
+
+        if (modifiers.Count == 0 && others.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        modifiers.Sort(static (a, b) => GetModifierOrder(a).CompareTo(GetModifierOrder(b)));
+
+        List<string> ordered = new(modifiers.Count + others.Count);
+        foreach (int mod in modifiers)
+        {
+            ordered.Add(mod.ToString(CultureInfo.InvariantCulture));
+        }
+
+        foreach (int key in others)
+        {
+            ordered.Add(key.ToString(CultureInfo.InvariantCulture));
+        }
+
+        return string.Join('+', ordered);
+    }
+
+    private static int NormalizeModifierVk(int vk) => vk switch
+    {
+        0xA0 or 0xA1 => 0x10,
+        0xA2 or 0xA3 => 0x11,
+        0xA4 or 0xA5 => 0x12,
+        _ => vk
+    };
+
+    private static int GetModifierOrder(int vk) => vk switch
+    {
+        0x11 => 0, // Ctrl
+        0x12 => 1, // Alt
+        0x10 => 2, // Shift
+        _ => 3
+    };
 
     public bool ShowChapters
     {

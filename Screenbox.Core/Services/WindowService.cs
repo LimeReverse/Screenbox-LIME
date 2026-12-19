@@ -36,12 +36,17 @@ public sealed class WindowService : IWindowService
     private readonly SemaphoreSlim _pinLock = new(1, 1);
     private readonly SemaphoreSlim _killLock = new(1, 1);
     private readonly object _killListenerSync = new();
+    private readonly object _captionSync = new();
     private int _pinSequence;
     private int _killConfigSequence;
+    private int _captionSequence;
     private int _lastHandledKillTriggerSeq;
     private bool _killSwitchWasEnabled;
-    private EventWaitHandle? _killTriggerEvent;
-    private RegisteredWaitHandle? _killTriggerWaitHandle;
+    private bool _captionHelperStarted;
+    private bool? _lastCaptionFeatureEnabled;
+    private bool? _lastCaptionVisible;
+    private FileSystemWatcher? _killTriggerWatcher;
+    private string? _killTriggerPath;
     private CoreCursor? _cursor;
 
     public WindowService(WindowContext windowContext)
@@ -172,7 +177,7 @@ public sealed class WindowService : IWindowService
     }
 
     /// <inheritdoc/>
-    public async Task SyncKillSwitchAsync(bool enabled, KillSwitchAction action, IReadOnlyList<int> virtualKeys)
+    public async Task SyncKillSwitchAsync(bool enabled, KillSwitchAction action, IReadOnlyList<string> triggerSpecs)
     {
         if (!ApiInformation.IsApiContractPresent("Windows.ApplicationModel.FullTrustAppContract", 1, 0))
         {
@@ -182,19 +187,8 @@ public sealed class WindowService : IWindowService
         await _killLock.WaitAsync();
         try
         {
-            List<int> validKeys = new();
-            if (virtualKeys is not null)
-            {
-                foreach (int vk in virtualKeys)
-                {
-                    if (vk > 0 && vk < 255 && !validKeys.Contains(vk))
-                    {
-                        validKeys.Add(vk);
-                    }
-                }
-            }
-
-            bool effectiveEnabled = enabled && validKeys.Count > 0;
+            List<string> validSpecs = NormalizeTriggerSpecs(triggerSpecs);
+            bool effectiveEnabled = enabled && validSpecs.Count > 0;
             if (!effectiveEnabled && !_killSwitchWasEnabled)
             {
                 DisposeKillTriggerListener();
@@ -207,8 +201,6 @@ public sealed class WindowService : IWindowService
             string cfgPath = Path.Combine(localFolderPath, $"lime_kill_cfg_{pid}.txt");
             string latestPath = Path.Combine(localFolderPath, "lime_kill_latest.txt");
 
-            WriteKillConfig(cfgPath, latestPath, pid, seq, effectiveEnabled, action, validKeys);
-
             if (effectiveEnabled)
             {
                 EnsureKillTriggerListener(localFolderPath, pid);
@@ -218,6 +210,7 @@ public sealed class WindowService : IWindowService
                 DisposeKillTriggerListener();
             }
 
+            WriteKillConfig(cfgPath, latestPath, pid, seq, effectiveEnabled, action, validSpecs);
             _killSwitchWasEnabled = effectiveEnabled;
 
             await FullTrustProcessLauncher.LaunchFullTrustProcessForCurrentAppAsync("KillSync");
@@ -233,7 +226,89 @@ public sealed class WindowService : IWindowService
     }
 
     /// <inheritdoc/>
-    public void SetTitleBarCaptionButtonsVisible(bool visible)
+    public void SetTitleBarCaptionButtonsVisible(bool visible, bool autoHideEnabled)
+    {
+        ApplyNormalTitleBarThemeColors();
+
+        if (!ApiInformation.IsApiContractPresent("Windows.ApplicationModel.FullTrustAppContract", 1, 0))
+        {
+            return;
+        }
+
+        bool effectiveVisible = !autoHideEnabled || visible;
+        bool shouldLaunchHelper = false;
+
+        lock (_captionSync)
+        {
+            if (_lastCaptionFeatureEnabled == autoHideEnabled && _lastCaptionVisible == effectiveVisible)
+            {
+                return;
+            }
+
+            if (!autoHideEnabled && !_captionHelperStarted)
+            {
+                _lastCaptionFeatureEnabled = false;
+                _lastCaptionVisible = true;
+                return;
+            }
+
+            _lastCaptionFeatureEnabled = autoHideEnabled;
+            _lastCaptionVisible = effectiveVisible;
+
+            if (autoHideEnabled && !_captionHelperStarted)
+            {
+                _captionHelperStarted = true;
+                shouldLaunchHelper = true;
+            }
+            else if (!autoHideEnabled)
+            {
+                _captionHelperStarted = false;
+            }
+        }
+
+        try
+        {
+            int pid = Environment.ProcessId;
+            int seq = Interlocked.Increment(ref _captionSequence);
+            string localFolderPath = ApplicationData.Current.LocalFolder.Path;
+            string captionPath = Path.Combine(localFolderPath, $"lime_caption_{pid}.txt");
+            string latestPath = Path.Combine(localFolderPath, "lime_caption_latest.txt");
+
+            WriteCaptionState(captionPath, latestPath, pid, seq, autoHideEnabled, effectiveVisible);
+
+            if (shouldLaunchHelper)
+            {
+                _ = LaunchCaptionSyncHelperAsync();
+            }
+        }
+        catch (Exception)
+        {
+            if (shouldLaunchHelper)
+            {
+                lock (_captionSync)
+                {
+                    _captionHelperStarted = false;
+                }
+            }
+        }
+    }
+
+    private async Task LaunchCaptionSyncHelperAsync()
+    {
+        try
+        {
+            await FullTrustProcessLauncher.LaunchFullTrustProcessForCurrentAppAsync("CaptionSync");
+        }
+        catch (Exception)
+        {
+            lock (_captionSync)
+            {
+                _captionHelperStarted = false;
+            }
+        }
+    }
+
+    private static void ApplyNormalTitleBarThemeColors()
     {
         try
         {
@@ -245,6 +320,8 @@ public sealed class WindowService : IWindowService
 
             if (isLight)
             {
+                titleBar.ButtonForegroundColor = Colors.Black;
+                titleBar.ButtonInactiveForegroundColor = Color.FromArgb(0x70, 0x00, 0x00, 0x00);
                 titleBar.ButtonHoverForegroundColor = Colors.Black;
                 titleBar.ButtonHoverBackgroundColor = Color.FromArgb(0x14, 0x00, 0x00, 0x00);
                 titleBar.ButtonPressedForegroundColor = Color.FromArgb(0x9E, 0x00, 0x00, 0x00);
@@ -252,26 +329,12 @@ public sealed class WindowService : IWindowService
             }
             else
             {
+                titleBar.ButtonForegroundColor = Colors.White;
+                titleBar.ButtonInactiveForegroundColor = Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF);
                 titleBar.ButtonHoverForegroundColor = Colors.White;
                 titleBar.ButtonHoverBackgroundColor = Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF);
                 titleBar.ButtonPressedForegroundColor = Color.FromArgb(0xC5, 0xFF, 0xFF, 0xFF);
                 titleBar.ButtonPressedBackgroundColor = Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF);
-            }
-
-            if (!visible)
-            {
-                titleBar.ButtonForegroundColor = Colors.Transparent;
-                titleBar.ButtonInactiveForegroundColor = Colors.Transparent;
-            }
-            else if (isLight)
-            {
-                titleBar.ButtonForegroundColor = Colors.Black;
-                titleBar.ButtonInactiveForegroundColor = Color.FromArgb(0x70, 0x00, 0x00, 0x00);
-            }
-            else
-            {
-                titleBar.ButtonForegroundColor = Colors.White;
-                titleBar.ButtonInactiveForegroundColor = Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF);
             }
         }
         catch (Exception)
@@ -297,21 +360,26 @@ public sealed class WindowService : IWindowService
     {
         lock (_killListenerSync)
         {
-            if (_killTriggerWaitHandle is not null)
+            if (_killTriggerWatcher is not null)
             {
                 return;
             }
 
-            string eventName = string.Create(CultureInfo.InvariantCulture, $"Local\\LimeBox_KillTrigger_{pid}");
-            string trigPath = Path.Combine(localFolderPath, $"lime_kill_trig_{pid}.txt");
+            string fileName = string.Create(CultureInfo.InvariantCulture, $"lime_kill_trig_{pid}.txt");
+            _killTriggerPath = Path.Combine(localFolderPath, fileName);
 
-            _killTriggerEvent = new EventWaitHandle(false, EventResetMode.AutoReset, eventName);
-            _killTriggerWaitHandle = ThreadPool.RegisterWaitForSingleObject(
-                _killTriggerEvent,
-                OnKillTriggerSignaled,
-                trigPath,
-                Timeout.Infinite,
-                executeOnlyOnce: false);
+            FileSystemWatcher watcher = new(localFolderPath, fileName)
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.Size,
+                IncludeSubdirectories = false
+            };
+
+            watcher.Changed += OnKillTriggerFileChanged;
+            watcher.Created += OnKillTriggerFileChanged;
+            watcher.Renamed += OnKillTriggerFileRenamed;
+            watcher.EnableRaisingEvents = true;
+
+            _killTriggerWatcher = watcher;
         }
     }
 
@@ -319,42 +387,46 @@ public sealed class WindowService : IWindowService
     {
         lock (_killListenerSync)
         {
-            if (_killTriggerWaitHandle is not null)
+            if (_killTriggerWatcher is not null)
             {
                 try
                 {
-                    _killTriggerWaitHandle.Unregister(null);
+                    _killTriggerWatcher.EnableRaisingEvents = false;
+                    _killTriggerWatcher.Changed -= OnKillTriggerFileChanged;
+                    _killTriggerWatcher.Created -= OnKillTriggerFileChanged;
+                    _killTriggerWatcher.Renamed -= OnKillTriggerFileRenamed;
+                    _killTriggerWatcher.Dispose();
                 }
                 catch (Exception)
                 {
                 }
 
-                _killTriggerWaitHandle = null;
+                _killTriggerWatcher = null;
             }
 
-            if (_killTriggerEvent is not null)
-            {
-                try
-                {
-                    _killTriggerEvent.Dispose();
-                }
-                catch (Exception)
-                {
-                }
-
-                _killTriggerEvent = null;
-            }
+            _killTriggerPath = null;
         }
     }
 
-    private void OnKillTriggerSignaled(object? state, bool timedOut)
+    private void OnKillTriggerFileChanged(object sender, FileSystemEventArgs e)
     {
-        if (timedOut || state is not string trigPath)
+        ProcessKillTriggerFile(e.FullPath);
+    }
+
+    private void OnKillTriggerFileRenamed(object sender, RenamedEventArgs e)
+    {
+        ProcessKillTriggerFile(e.FullPath);
+    }
+
+    private void ProcessKillTriggerFile(string? trigPath)
+    {
+        string? effectivePath = !string.IsNullOrEmpty(trigPath) ? trigPath : _killTriggerPath;
+        if (string.IsNullOrEmpty(effectivePath))
         {
             return;
         }
 
-        if (!TryReadKillTrigger(trigPath, out int seq, out KillSwitchAction action))
+        if (!TryReadKillTrigger(effectivePath, out int seq, out KillSwitchAction action))
         {
             return;
         }
@@ -394,6 +466,62 @@ public sealed class WindowService : IWindowService
         }
     }
 
+    private static List<string> NormalizeTriggerSpecs(IReadOnlyList<string>? triggerSpecs)
+    {
+        List<string> results = new();
+        if (triggerSpecs is null)
+        {
+            return results;
+        }
+
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        foreach (string? rawSpec in triggerSpecs)
+        {
+            if (string.IsNullOrWhiteSpace(rawSpec))
+            {
+                continue;
+            }
+
+            string[] parts = rawSpec.Split('+', StringSplitOptions.RemoveEmptyEntries);
+            List<int> vks = new();
+            foreach (string part in parts)
+            {
+                if (int.TryParse(part.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int vk))
+                {
+                    vk = NormalizeVirtualKey(vk);
+                    if (vk > 0 && vk < 255 && !vks.Contains(vk))
+                    {
+                        vks.Add(vk);
+                    }
+                }
+            }
+
+            if (vks.Count == 0)
+            {
+                continue;
+            }
+
+            string normalized = vks.Count == 1
+                ? vks[0].ToString(CultureInfo.InvariantCulture)
+                : string.Join("+", vks);
+
+            if (seen.Add(normalized))
+            {
+                results.Add(normalized);
+            }
+        }
+
+        return results;
+    }
+
+    private static int NormalizeVirtualKey(int vk) => vk switch
+    {
+        0xA0 or 0xA1 => 0x10, // VK_LSHIFT / VK_RSHIFT -> VK_SHIFT
+        0xA2 or 0xA3 => 0x11, // VK_LCONTROL / VK_RCONTROL -> VK_CONTROL
+        0xA4 or 0xA5 => 0x12, // VK_LMENU / VK_RMENU -> VK_MENU
+        _ => vk
+    };
+
     private static void WriteKillConfig(
         string cfgPath,
         string latestPath,
@@ -401,10 +529,10 @@ public sealed class WindowService : IWindowService
         int seq,
         bool enabled,
         KillSwitchAction action,
-        List<int> validKeys)
+        List<string> validSpecs)
     {
-        string keysCsv = validKeys.Count > 0
-            ? string.Join(",", validKeys)
+        string keysCsv = validSpecs.Count > 0
+            ? string.Join(",", validSpecs)
             : string.Empty;
         string actionValue = action == KillSwitchAction.CloseApp ? "close" : "hide";
 
@@ -417,6 +545,23 @@ public sealed class WindowService : IWindowService
         sb.Append("window_ms=400\n");
 
         WriteTextAtomically(cfgPath, $"{cfgPath}.{seq}.tmp", sb.ToString());
+        WriteTextAtomically(latestPath, $"{latestPath}.{pid}.{seq}.tmp", pid.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static void WriteCaptionState(
+        string captionPath,
+        string latestPath,
+        int pid,
+        int seq,
+        bool featureEnabled,
+        bool visible)
+    {
+        StringBuilder sb = new();
+        sb.Append("seq=").Append(seq.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        sb.Append("feature_enabled=").Append(featureEnabled ? "1" : "0").Append('\n');
+        sb.Append("visible=").Append(visible ? "1" : "0").Append('\n');
+
+        WriteTextAtomically(captionPath, $"{captionPath}.{seq}.tmp", sb.ToString());
         WriteTextAtomically(latestPath, $"{latestPath}.{pid}.{seq}.tmp", pid.ToString(CultureInfo.InvariantCulture));
     }
 
@@ -435,7 +580,7 @@ public sealed class WindowService : IWindowService
                 }
 
                 string content;
-                using (FileStream fs = new(trigPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (FileStream fs = new(trigPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (StreamReader reader = new(fs, Encoding.UTF8))
                 {
                     content = reader.ReadToEnd();
@@ -540,7 +685,7 @@ public sealed class WindowService : IWindowService
             }
 
             string text;
-            using (FileStream fs = new(ackPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (FileStream fs = new(ackPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (StreamReader reader = new(fs, Encoding.UTF8))
             {
                 text = reader.ReadToEnd().Trim();

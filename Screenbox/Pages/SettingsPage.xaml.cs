@@ -61,6 +61,7 @@ public sealed partial class SettingsPage : Page
             if (_coreWindow is not null)
             {
                 _coreWindow.KeyDown += CoreWindow_OnKeyDown;
+                _coreWindow.KeyUp += CoreWindow_OnKeyUp;
             }
         }
 
@@ -75,6 +76,7 @@ public sealed partial class SettingsPage : Page
         if (_coreWindow is not null)
         {
             _coreWindow.KeyDown -= CoreWindow_OnKeyDown;
+            _coreWindow.KeyUp -= CoreWindow_OnKeyUp;
             _coreWindow = null;
         }
 
@@ -88,7 +90,15 @@ public sealed partial class SettingsPage : Page
             return;
         }
 
-        if (ViewModel.TryCaptureKillSwitchKey(args.VirtualKey))
+        if (ViewModel.TryCaptureKillSwitchKeyDown(args.VirtualKey))
+        {
+            args.Handled = true;
+        }
+    }
+
+    private void CoreWindow_OnKeyUp(CoreWindow sender, KeyEventArgs args)
+    {
+        if (ViewModel.TryCaptureKillSwitchKeyUp(args.VirtualKey))
         {
             args.Handled = true;
         }
